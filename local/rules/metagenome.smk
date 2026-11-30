@@ -226,6 +226,28 @@ rule apply_qc_exclusions:
         "../../local/src/apply_qc_exclusions.py"
 
 
+########################################
+### Taxonomic composition visualisation
+########################################
+
+rule plot_taxonomic_composition:
+    input:
+        counts="analysis/counts.selected.tsv",
+        metadata="analysis/metadata.selected.tsv"
+    output:
+        pdf="qc/exploration/taxonomic_composition.pdf"
+    params:
+        top_taxa=config.get(
+            "METAGENOMICS", {}
+        ).get(
+            "TAXONOMIC_COMPOSITION", {}
+        ).get("top_taxa", 10)
+    log:
+        "logs/plot_taxonomic_composition.log"
+    script:
+        "../../local/src/plot_taxonomic_composition.R"
+
+
 rule feature_filter:
     input:
         abundances="analysis/counts.selected.tsv",
@@ -325,8 +347,6 @@ rule normalize_abundance:
     input:
         matrix="analysis/counts.final.taxid_collapsed.txt"
     output:
-        # relative="abundances.cleaned.relative.tsv",
-        # clr="abundances.cleaned.clr.tsv"
         relative="abundances.cleaned.relative_all.tsv",
         clr="abundances.cleaned.clr-all.tsv"
     params:
@@ -551,56 +571,56 @@ rule remove_columns:
 ### Compare Kraken Reports Across Databases ###
 ###############################################
 
-rule compare_kraken_reports:
-    input:
-        old_db="/home/molinerislab/Mosquito/dataset/v1/kreports/{sample}.k2report",
-        new_db="/home/molinerislab/Mosquito/dataset/v1_1/kreports/{sample}.k2report"
-    output:
-        pdf="results/kraken_database_comparison/{sample}_comparison.pdf",
-        table="results/kraken_database_comparison/{sample}_taxon_comparison.csv",
-        summary="results/kraken_database_comparison/{sample}_summary.csv"
-    log:
-        "logs/kraken_database_comparison/{sample}.log"
-    params:
-        script="/home/molinerislab/Mosquito/local/src/compare_kraken_reports.R"
-    shell:
-        """
-        mkdir -p "$(dirname {output.pdf:q})"
-        mkdir -p "$(dirname {log:q})"
-        Rscript {params.script:q} \
-            --old_db {input.old_db:q} \
-            --new_db {input.new_db:q} \
-            --sample {wildcards.sample:q} \
-            --pdf {output.pdf:q} \
-            --table {output.table:q} \
-            --summary {output.summary:q} \
-            > {log:q} 2>&1
-        """
+# rule compare_kraken_reports:
+#     input:
+#         old_db="/home/molinerislab/Mosquito/dataset/v1/kreports/{sample}.k2report",
+#         new_db="/home/molinerislab/Mosquito/dataset/v1_1/kreports/{sample}.k2report"
+#     output:
+#         pdf="results/kraken_database_comparison/{sample}_comparison.pdf",
+#         table="results/kraken_database_comparison/{sample}_taxon_comparison.csv",
+#         summary="results/kraken_database_comparison/{sample}_summary.csv"
+#     log:
+#         "logs/kraken_database_comparison/{sample}.log"
+#     params:
+#         script="/home/molinerislab/Mosquito/local/src/compare_kraken_reports.R"
+#     shell:
+#         """
+#         mkdir -p "$(dirname {output.pdf:q})"
+#         mkdir -p "$(dirname {log:q})"
+#         Rscript {params.script:q} \
+#             --old_db {input.old_db:q} \
+#             --new_db {input.new_db:q} \
+#             --sample {wildcards.sample:q} \
+#             --pdf {output.pdf:q} \
+#             --table {output.table:q} \
+#             --summary {output.summary:q} \
+#             > {log:q} 2>&1
+#         """
 
-rule aggregate_kraken_comparisons:
-    input:
-        summaries=expand("results/kraken_database_comparison/{sample}_summary.csv", sample=SAMPLES),
-        taxa=expand("results/kraken_database_comparison/{sample}_taxon_comparison.csv", sample=SAMPLES)
-    output:
-        pdf="results/kraken_database_comparison/all_samples_report.pdf",
-        summary="results/kraken_database_comparison/all_samples_overview.csv"
-    log:
-        "logs/kraken_database_comparison/all_samples.log"
-    params:
-        script="/home/molinerislab/Mosquito/local/src/aggregate_kraken_comparisons.R",
-        results_dir="results/kraken_database_comparison"
-    shell:
-        """
-        mkdir -p "$(dirname {output.pdf:q})"
-        mkdir -p "$(dirname {log:q})"
-        Rscript {params.script:q} \
-            --results_dir {params.results_dir:q} \
-            --pdf {output.pdf:q} \
-            --summary {output.summary:q} \
-            > {log:q} 2>&1
-        """
+# rule aggregate_kraken_comparisons:
+#     input:
+#         summaries=expand("results/kraken_database_comparison/{sample}_summary.csv", sample=SAMPLES),
+#         taxa=expand("results/kraken_database_comparison/{sample}_taxon_comparison.csv", sample=SAMPLES)
+#     output:
+#         pdf="results/kraken_database_comparison/all_samples_report.pdf",
+#         summary="results/kraken_database_comparison/all_samples_overview.csv"
+#     log:
+#         "logs/kraken_database_comparison/all_samples.log"
+#     params:
+#         script="/home/molinerislab/Mosquito/local/src/aggregate_kraken_comparisons.R",
+#         results_dir="results/kraken_database_comparison"
+#     shell:
+#         """
+#         mkdir -p "$(dirname {output.pdf:q})"
+#         mkdir -p "$(dirname {log:q})"
+#         Rscript {params.script:q} \
+#             --results_dir {params.results_dir:q} \
+#             --pdf {output.pdf:q} \
+#             --summary {output.summary:q} \
+#             > {log:q} 2>&1
+#         """
 
-rule all_kraken_comparisons:
-    input:
-        "results/kraken_database_comparison/all_samples_report.pdf",
-        "results/kraken_database_comparison/all_samples_overview.csv"
+# rule all_kraken_comparisons:
+#     input:
+#         "results/kraken_database_comparison/all_samples_report.pdf",
+#         "results/kraken_database_comparison/all_samples_overview.csv"

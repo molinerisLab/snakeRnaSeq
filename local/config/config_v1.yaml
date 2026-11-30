@@ -178,6 +178,9 @@ METAGENOMICS:
   TAXONOMY_NODES: "/home/reference_data/bioinfotree/task/kraken/dataset/k2_pluspf_20260226/nodes.dmp"
   TAXONOMY_NAMES: "/home/reference_data/bioinfotree/task/kraken/dataset/k2_pluspf_20260226/names.dmp"
   
+  TAXONOMIC_COMPOSITION:
+    top_taxa: 10
+
   TARGET_TAXA:
     ENABLED: true
     preserve_from_filtering: true

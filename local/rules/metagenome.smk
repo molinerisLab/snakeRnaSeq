@@ -226,26 +226,7 @@ rule apply_qc_exclusions:
         "../../local/src/apply_qc_exclusions.py"
 
 
-########################################
-### Taxonomic composition visualisation
-########################################
-
-rule plot_taxonomic_composition:
-    input:
-        counts="analysis/counts.selected.tsv",
-        metadata="analysis/metadata.selected.tsv"
-    output:
-        pdf="qc/exploration/taxonomic_composition.pdf"
-    params:
-        top_taxa=config.get(
-            "METAGENOMICS", {}
-        ).get(
-            "TAXONOMIC_COMPOSITION", {}
-        ).get("top_taxa", 10)
-    log:
-        "logs/plot_taxonomic_composition.log"
-    script:
-        "../../local/src/plot_taxonomic_composition.R"
+# Taxonomic composition visualisation
 
 
 rule feature_filter:
@@ -317,10 +298,13 @@ rule rescue_target_taxa:
     input:
         original="analysis/counts.selected.tsv",
         filtered="analysis/counts.feature_filtered.tsv",
-        targets="qc/target_taxon_matches.tsv"
+        targets="qc/target_taxon_matches.tsv",
+        resolution="qc/target_taxon_resolution.tsv"
     output:
         restored="analysis/counts.final.tsv",
         report="qc/target_rescue_summary.tsv"
+    params:
+        n_metadata_cols=config["feature_filter"].get("n_metadata_cols", 3)
     script:
         "../../local/src/rescue_target_taxa.py"
 

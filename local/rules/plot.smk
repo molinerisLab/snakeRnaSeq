@@ -328,6 +328,24 @@ rule batch_direction_summary:
             {params.top_n}
         """
 
+# Taxonomic composition
+rule plot_taxonomic_composition:
+    input:
+        counts="analysis/counts.selected.tsv",
+        metadata="analysis/metadata.selected.tsv"
+    output:
+        pdf="qc/exploration/taxonomic_composition.pdf"
+    params:
+        top_taxa=config.get(
+            "METAGENOMICS", {}
+        ).get(
+            "TAXONOMIC_COMPOSITION", {}
+        ).get("top_taxa", 10)
+    log:
+        "logs/plot_taxonomic_composition.log"
+    script:
+        "../../local/src/plot_taxonomic_composition.R"
+
 
 rule story13_summary_plots:
     input:

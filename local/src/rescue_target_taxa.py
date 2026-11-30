@@ -11,7 +11,9 @@ Optional params: n_metadata_cols (default: 3)
 
 Only targets with rescue_enabled=True in the resolution report are protected.
 The output contains the union of feature-filter survivors and protected taxa,
-ordered as in the original, with UNMODIFIED pre-filter counts.
+ordered as in the original, with UNMODIFIED pre-filter counts, EXCLUDING
+any taxon with zero counts in every retained sample. Protected zero-count
+taxa remain in the audit report with retained_in_final=false.
 An organism absent from `original` cannot be recovered by this script.
 
 Call --help for optional standalone command-line execution.
@@ -179,6 +181,8 @@ def run(*, original, filtered, targets, resolution, restored, report,
     audit_rows = []
     retained = 0
     rescued = 0
+    zero_count_protected = 0
+    zero_count_non_target_filtered = 0
     Path(restored).parent.mkdir(parents=True, exist_ok=True)
     Path(report).parent.mkdir(parents=True, exist_ok=True)
     with open(restored, "w", newline="", encoding="utf-8") as output:
@@ -201,22 +205,43 @@ def run(*, original, filtered, targets, resolution, restored, report,
             if is_target:
                 selected_targets.add(taxid)
             prevalence, total = count_stats(row, original_sample_idx, original)
-            writer.writerow(row)
-            retained += 1
-            if is_target and not in_filtered:
-                rescued += 1
+            detected_in_selected_cohort = (prevalence > 0)
+
+            # A taxon with zero counts in every retained sample is not observed
+            # in the selected cohort. Do not carry an all-zero row downstream,
+            # even if the taxon matched a protected lineage before exclusions.
+            # Retain that provenance in the rescue report instead.
+            if detected_in_selected_cohort:
+                writer.writerow(row)
+                retained += 1
+                if is_target and not in_filtered:
+                    rescued += 1
+            elif is_target:
+                zero_count_protected += 1
+            else:
+                zero_count_non_target_filtered += 1
+
             if is_target:
                 details = protected[taxid]
+                status = (
+                    "zero_in_selected_cohort"
+                    if not detected_in_selected_cohort else
+                    "passed_feature_filter"
+                    if in_filtered else
+                    "rescued_positive_target"
+                )
                 audit_rows.append([
                     taxid,
                     row[original_header.index("name")] if "name" in annotation_header else "",
                     ";".join(sorted(details["targets"])),
                     ";".join(sorted(details["categories"])),
                     str(in_filtered).lower(),
-                    str(not in_filtered).lower(),
+                    str(detected_in_selected_cohort and not in_filtered).lower(),
                     prevalence,
                     format(total, ".15g"),
-                    str(total == 0).lower(),
+                    str(not detected_in_selected_cohort).lower(),
+                    str(detected_in_selected_cohort).lower(),
+                    status,
                 ])
 
     missing_filtered = filtered_taxids - selected_filtered
@@ -233,19 +258,26 @@ def run(*, original, filtered, targets, resolution, restored, report,
         writer.writerow([
             "taxonomy_id", "name", "targets", "categories",
             "passed_feature_filter", "rescued_by_target",
-            "detected_samples", "total_estimated_reads", "zero_after_exclusions"
+            "detected_samples", "total_estimated_reads", "zero_after_exclusions",
+            "retained_in_final", "rescue_status"
         ])
         writer.writerows(audit_rows)
 
     print(f"rescue_target_taxa: original taxa={len(seen_original)}, "
           f"feature-filter survivors={len(filtered_taxids)}, "
-          f"protected observed taxa={len(selected_targets)}, "
-          f"newly rescued={rescued}, final taxa={retained}")
+          f"protected taxonomy rows={len(selected_targets)}, "
+          f"protected zero-count rows excluded={zero_count_protected}, "
+          f"newly rescued with positive counts={rescued}, final taxa={retained}")
     if not selected_targets:
         print("WARNING: no preservation-enabled target taxa matched the selected count matrix")
-    if any(row[-1] == "true" for row in audit_rows):
-        print("WARNING: some retained target taxa have zero counts in all selected samples; "
-              "see zero_after_exclusions in the rescue report")
+    if zero_count_protected:
+        print(f"NOTICE: {zero_count_protected} protected taxon row(s) have zero counts "
+              "in all selected samples and were omitted from the final count matrix; "
+              "they remain documented in the rescue report")
+    if zero_count_non_target_filtered:
+        print(f"WARNING: {zero_count_non_target_filtered} feature-filter survivor row(s) "
+              "had zero counts in all selected samples and were omitted; "
+              "verify the feature_filter implementation")
 
 
 def run_snakemake(smk):

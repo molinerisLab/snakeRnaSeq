@@ -4,31 +4,82 @@
 rule ALL_DGE:
     input:
         expand(
-            "{folder}/{tool}.toptable_clean.ALL_contrast.mark_seqc.header_added.xlsx",
-            folder="DGE",
+            "DGE/{assay}/{tool}.toptable_clean.ALL_contrast.mark_seqc.header_added.xlsx",
+            assay=config["DGE"]["ASSAYS"],
             tool=config["DGE"]["DGE_TOOL"]
         )
 
 rule ALL_DGE_exp_added:
     input:
         expand(
-            "{folder}/{tool}.toptable_clean.ALL_contrast.mark_seqc.exp_in_condition.header_added.xlsx",
-            folder="DGE",
+            "DGE/{assay}/{tool}.toptable_clean.ALL_contrast.mark_seqc.exp_in_condition.header_added.xlsx",
+            assay=config["DGE"]["ASSAYS"],
             tool=config["DGE"]["DGE_TOOL"]
         )
 
 
 #TODO aggiungere counts_table2eset e append_each_row -> ora hanno env, ma in teoria non serve per forza
-#Renamed bracken_merged_abundances.num.taxid_collapsed.cleaned.txt to GEP.count and gzipped
+# common DGE input preparation rule. It automatically resolves the source based on the assay wildcard.
+ASSAY_SOURCES = {
+    "transcriptome": {
+        "counts": "GEP.count.gz",
+        "metadata": "metadata.txt",
+    },
+    "metagenome": {
+        "counts": "analysis/counts.final.taxid_collapsed.txt",
+        "metadata": "analysis/metadata.selected.tsv",
+    },
+}
+
+
+rule stage_dge_inputs:
+    input:
+        counts=lambda wc: ASSAY_SOURCES[wc.assay]["counts"],
+        metadata=lambda wc: ASSAY_SOURCES[wc.assay]["metadata"]
+    output:
+        counts="DGE/{assay}/GEP.count.gz",
+        metadata="DGE/{assay}/metadata.tsv"
+    wildcard_constraints:
+        assay="transcriptome|metagenome"
+    run:
+        import gzip
+        import shutil
+        from pathlib import Path
+
+        Path(output.counts).parent.mkdir(
+            parents=True, exist_ok=True
+        )
+
+        # Copy existing compressed transcriptomic counts.
+        # Compress uncompressed metagenomic counts.
+        if str(input.counts).endswith(".gz"):
+            shutil.copyfile(
+                input.counts,
+                output.counts
+            )
+        else:
+            with open(input.counts, "rb") as source:
+                with gzip.open(output.counts, "wb") as dest:
+                    shutil.copyfileobj(source, dest)
+
+        # Standardize the metadata filename.
+        shutil.copyfile(
+            input.metadata,
+            output.metadata
+        )
+
+
 rule get_eset:
     input:
-        gep = "GEP.count.gz",
-        metadata = "metadata.txt"
+        gep="{folder}/GEP.count.gz",
+        metadata="{folder}/metadata.tsv"
     output:
         "{folder}/eset.rda"
-    shell:"""
-        counts_table2eset {input.gep} {input.metadata} > {output}
-    """
+    shell:
+        """
+        counts_table2eset {input.gep:q} {input.metadata:q} > {output:q}
+        """
+
 
 rule get_rdata:
     input:

@@ -88,6 +88,9 @@ FEATURECOUNTS_PARAM: "-t exon -g gene_name"
 # ========================
 
 DGE:
+  ASSAYS:
+    - metagenome
+    # - transcriptome
   DGE_TOOL: "edger" # limma | deseq2
   # FIXED: Added space after colon below
   LIMMA_CONTRASTS: #e.g. LIMMA_CONTRASTS:

@@ -106,8 +106,8 @@ rule top_taxa_per_sample:
 
 rule rel_abundance_barplot:
     input:
-        relative="abundances.cleaned.relative_all.tsv",
-        metadata="metadata_full.txt"
+        relative="analysis/abundances.cleaned.relative_all.tsv",
+        metadata="analysis/metadata.selected.tsv"
     output:
         barplot="plots/stacked_barplot.pdf"
     script:
@@ -184,10 +184,10 @@ rule distance_heatmap:
 
 rule clr_pca:
     input:
-        clr="abundances.cleaned.clr_all.tsv",
-        metadata="metadata_full.txt"
+        clr="analysis/abundances.cleaned.clr_all.tsv",
+        metadata="analysis/metadata.selected.tsv"
     output:
-        clr_pca="plots/clr_pca.pdf"
+        clr_pca="plots/final/clr_pca.pdf"
     script:
         "../../local/src/clr_pca.R"
 
@@ -197,28 +197,28 @@ rule clr_pca:
 ### Batch-aware summary plotting ###
 ############################################
 
-rule prepare_inputs:
-    input:
-        abundance="bracken_merged_abundances.num.taxid_collapsed.cleaned.txt",
-        metadata="metadata.txt",
-        top_table="DGE/edger.toptable_clean.ALL_contrast.mark_seqc.header_added.xlsx"
-    output:
-        filtered_abundance="abundance.noKIS.tsv",
-        filtered_metadata="metadata.noKIS.tsv",
-        top_table_tsv="top_table.tsv"
-    params:
-        script="../../local/src/prepare_inputs.R"
-    shell:
-        """
-        mkdir -p plots/
-        Rscript {params.script} \
-            {input.abundance} \
-            {input.metadata} \
-            {input.top_table} \
-            {output.filtered_abundance} \
-            {output.filtered_metadata} \
-            {output.top_table_tsv}
-        """
+# rule prepare_inputs:
+#     input:
+#         abundance="bracken_merged_abundances.num.taxid_collapsed.cleaned.txt",
+#         metadata="metadata.txt",
+#         top_table="DGE/edger.toptable_clean.ALL_contrast.mark_seqc.header_added.xlsx"
+#     output:
+#         filtered_abundance="abundance.noKIS.tsv",
+#         filtered_metadata="metadata.noKIS.tsv",
+#         top_table_tsv="top_table.tsv"
+#     params:
+#         script="../../local/src/prepare_inputs.R"
+#     shell:
+#         """
+#         mkdir -p plots/
+#         Rscript {params.script} \
+#             {input.abundance} \
+#             {input.metadata} \
+#             {input.top_table} \
+#             {output.filtered_abundance} \
+#             {output.filtered_metadata} \
+#             {output.top_table_tsv}
+#         """
 
 
 rule pca:

@@ -1195,3 +1195,188 @@ rule samtool_filter:
             | samtools sort -@ {threads} -o {output.bam}
         samtools index {output.bam}
         """
+
+
+# Regole gatk
+rule all_gatk_classify:
+    input:
+        expand("Results/gatk/{sample}_score_output.txt", sample=SAMPLES),
+        expand("Results/gatk/{sample}_filter_metrics.txt", sample=SAMPLES),
+        expand("Results/gatk/{sample}_score_metrics.txt", sample=SAMPLES),
+
+
+# rule gatk_classify:
+#     input:
+#         bam = "Results/star/bam/{sample}.unmapped.bam",
+#         microbe_image = config["microbe_image"],
+#         microbe_dict = config["microbe_dict"], 
+#         taxonomy = config["taxonomy_gatk"],
+#         kmer_file = config["kmer_file"],
+#         host_image = config["host_image"],
+#     output:
+#         score_output = "Results/gatk/{sample}_score_output.txt",
+#         filter_metrics = "Results/gatk/{sample}_filter_metrics.txt",
+#         score_metrics = "Results/gatk/{sample}_score_metrics.txt",
+#     shell:
+#         """
+#         mkdir -p Results/gatk
+#         gatk --java-options "-Xmx200g" PathSeqPipelineSpark \
+#         --input {input.bam} \
+#         --kmer-file {input.kmer_file} \
+#         --filter-bwa-image {input.host_image} \
+#         --microbe-bwa-image {input.microbe_image} \
+#         --microbe-dict {input.microbe_dict} \
+#         --taxonomy-file {input.taxonomy} \
+#         --scores-output {output.score_output} \
+#         --filter-metrics {output.filter_metrics} \
+#         --score-metrics {output.score_metrics} \
+#         """
+# # --program-name TODO: add for above rule
+# # --host-min-identity
+# rule merge_gatk_metrics:
+#     input:
+#         expand("Results/gatk/{sample}_metrics.txt", sample=SAMPLES)
+#     output:
+#         "gatk_merged_metrics_table.txt"
+#     log:
+#         "log/merge_gatk_metrics.log"
+#     shell:
+#         """
+#         python3 -c '
+#         import os
+#         import pandas as pd
+
+#         input_files = "{input}".split()
+#         output_file = "{output}"
+
+#         # Ordine desiderato basato sulle tue metriche (Score e Filter metrics)
+#         desired_order = [
+#             "MAPPED_READS",
+#             "UNMAPPED_READS",
+#             "PRIMARY_READS",
+#             "READS_AFTER_QUALITY_AND_COMPLEXITY_FILTER",
+#             "READS_AFTER_HOST_FILTER",
+#             "READS_AFTER_DEDUPLICATION",
+#             "FINAL_PAIRED_READS",
+#             "FINAL_UNPAIRED_READS",
+#             "FINAL_TOTAL_READS",
+#             "LOW_QUALITY_OR_LOW_COMPLEXITY_READS_FILTERED",
+#             "HOST_READS_FILTERED",
+#             "DUPLICATE_READS_FILTERED"
+#         ]
+
+#         all_data = {{}}
+        
+#         for file_path in input_files:
+#             # Estrae il nome del campione (es. metrics/SampleA.txt -> SampleA)
+#             base_name = os.path.basename(file_path)
+#             sample_name = os.path.splitext(base_name)[0]
+            
+#             metrics = {{}}
+#             with open(file_path, "r") as f:
+#                 for line in f:
+#                     parts = line.strip().split()
+#                     if len(parts) >= 2:
+#                         metrics[parts[0]] = parts[1]
+#             all_data[sample_name] = metrics
+
+#         # Crea il DataFrame (metriche sulle righe, campioni sulle colonne)
+#         df = pd.DataFrame(all_data)
+#         df.index.name = "Metric"
+        
+#         # Riordina le righe secondo la sequenza stabilita (mantiene eventuali extra in fondo)
+#         existing_metrics = [m for m in desired_order if m in df.index]
+#         other_metrics = [m for m in df.index if m not in desired_order]
+#         df = df.reindex(existing_metrics + other_metrics)
+        
+#         # Salva come tabella tabulata pulita
+#         df.to_csv(output_file, sep="\\t", na_rep="NA")
+#         ' 2> {log}
+#         """
+
+
+# rule gatk_metrics:
+#     input:
+#         filt  = expand("Results/gatk/{sample}_filter_metrics.txt", sample=SAMPLES),
+#         score = expand("Results/gatk/{sample}_score_metrics.txt", sample=SAMPLES),
+#     output:
+#         "Results/gatk/gatk_metrics_merged.tsv"
+#     run:
+#         def read_metrics(path):
+#             rows = [l.rstrip("\n").split("\t") for l in open(path)
+#                     if l.strip() and not l.startswith("#")]
+#             return dict(zip(rows[0], rows[1]))
+
+#         table = [{"sample": s, **read_metrics(f), **read_metrics(sc)}
+#                  for s, f, sc in zip(SAMPLES, input.filt, input.score)]
+
+#         # Estrae l'elenco delle metriche (tutte le chiavi tranne "sample")
+#         metrics = [k for k in table[0].keys() if k != "sample"]
+#         # Estrae l'elenco dei campioni
+#         samples = [r["sample"] for r in table]
+
+#         with open(output[0], "w") as out:
+#             # Intestazione: "Metric" seguito dai nomi dei campioni sulle colonne
+#             header = ["Metric"] + samples
+#             out.write("\t".join(header) + "\n")
+            
+#             # Scrive ogni metrica sulle righe con i rispettivi valori per campione
+#             for m in metrics:
+#                 row_values = [m] + [str(r.get(m, "NA")) for r in table]
+#                 out.write("\t".join(row_values) + "\n")
+
+
+
+# rule gatk_to_k2_format_all:
+#     input:
+#         gatk = expand("Results/gatk/{sample}_score_output.txt", sample=SAMPLES)
+#     output:
+#         k2 = "Results/gatk/compare_as_k2report.txt"
+#     log:
+#         "log/gatk_to_k2_all.log"
+#     shell:
+#         """
+#         mkdir -p log $(dirname "{output.k2}")
+#         python3 -c '
+# import os
+# import pandas as pd
+
+# gatk_files = "{input.gatk}".split()
+# output_file = "{output.k2}"
+
+# rank_map = {{
+#     "root": "R",
+#     "superkingdom": "D",
+#     "kingdom": "K",
+#     "phylum": "P",
+#     "class": "C",
+#     "order": "O",
+#     "family": "F",
+#     "genus": "G",
+#     "species": "S"
+# }}
+
+# all_rows = []
+
+# for g_path in gatk_files:
+#     df = pd.read_csv(g_path, sep="\\t", comment="#")
+#     total_reads = df["reads"].sum()
+#     if total_reads == 0:
+#         total_reads = 1
+
+#     out_df = pd.DataFrame({{
+#         "pct": (df["reads"] / total_reads * 100).round(2),
+#         "reads_clade": df["reads"].fillna(0).astype(int),
+#         "reads_direct": df["unambiguous"].fillna(0).astype(int),
+#         "minimizers_total": 0,
+#         "minimizers_distinct": 0,
+#         "rank_code": df["type"].astype(str).str.lower().map(rank_map).fillna("U"),
+#         "tax_id": df["tax_id"].astype(str).str.strip(),
+#         "name": df["name"].astype(str).str.replace("_", " ", regex=False).str.strip()
+#     }})
+#     all_rows.append(out_df)
+
+# final_df = pd.concat(all_rows, ignore_index=True)
+# final_df.to_csv(output_file, sep="\\t", header=False, index=False)
+# ' 2> {log}
+#         """

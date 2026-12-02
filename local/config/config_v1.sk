@@ -64,7 +64,7 @@ except Exception:
 STAR_GENOME_DIR = (
     GENCODE_DIR + "/"
     + config["GENCODE"]["GENOME"]
-    + ".star_index/" + STAR_VERSION
+    + ".star_index_combined/" + STAR_VERSION
     + "/SJ_" + str(config["STAR"]["sjdbOverhang"])
 )
 

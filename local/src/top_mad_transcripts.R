@@ -1,104 +1,167 @@
-library(data.table)
-library(matrixStats)
-cat("Loading TMM normalized data...\n")
-genes <- fread("tximport_genes_counts.tmm.tsv")
-tx <- fread("transcripts_counts.tmm.tsv")
+#!/usr/bin/env Rscript
+# ============================================================================
+# Isoform-switching ranking by transcript-vs-gene MAD difference
+# ============================================================================
+# Produces isoform_switching.rnk (protein-coding, gene-symbol ranked by
+# MAD_diff) for SnakeGSEA, plus EnrichR input / background lists.
+#
+
+#   the edgeR expression filter (CPM >= MIN_CPM in >= MIN_SAMPLES samples) is
+#   now applied to transcripts BEFORE the MAD is computed. The previous gate
+#   (Transcript_MAD > 0, i.e. effectively no expression filter; "TMM > 1 su
+#   tutta la riga") was too permissive.
+#
+# Metric unchanged: MAD_diff = Transcript_MAD - Gene_MAD on log2(TMM + 1).
+# Gene_MAD is taken from the independently TMM-normalized gene matrix
+# (tximport_genes_counts.tmm.tsv), exactly as before.
+#
+# NOTE: for the proportion-based "stable gene / variable isoform" analysis see
+# the separate script stable_gene_variable_isoform.R. The two are complementary
+# and intentionally kept apart.
+# ----------------------------------------------------------------------------
+
+suppressMessages({
+  library(data.table)
+  library(matrixStats)
+  library(edgeR)
+})
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+RAW_TX_FILE   <- "transcripts_counts.tsv"          # raw counts (for the filter)
+TMM_TX_FILE   <- "transcripts_counts.tmm.tsv"       # TMM-normalized tx (for MAD)
+TMM_GENE_FILE <- "tximport_genes_counts.tmm.tsv"    # TMM-normalized gene (for MAD)
+ANNO_FILE     <- "gene_id_to_symbol.tsv"
+GTF_CANDIDATES <- c(
+  "Resources/gencode.v46.primary_assembly.annotation.gtf",
+  "../Resources/gencode.v46.primary_assembly.annotation.gtf",
+  "../../dataset/v1/Resources/gencode.v46.primary_assembly.annotation.gtf"
+)
+
+MIN_CPM     <- 1     # edgeR expression filter: CPM threshold
+MIN_SAMPLES <- 10    # ... in at least this many samples
+N_ENRICHR   <- 500   # top-N symbols for the EnrichR input list
+
+# ---------------------------------------------------------------------------
+# Load
+# ---------------------------------------------------------------------------
+cat("Loading TMM-normalized data...\n")
+genes <- fread(TMM_GENE_FILE)
+tx    <- fread(TMM_TX_FILE)
 setnames(genes, 1, "Gene_ID")
 setnames(tx, 1, "Transcript_ID")
-cat("Mapping Transcripts to Genes...\n")
+
+cat("Mapping transcripts to genes...\n")
 split_names <- strsplit(tx$Transcript_ID, "\\|")
 tx[, Gene_ID := sapply(split_names, function(x) {
-  if (length(x) >= 2) return(x[2]) # Extracts Ensembl Gene ID
-  else return(x[1])
+  if (length(x) >= 2) return(x[2]) else return(x[1])
 })]
-cat("Calculating log2(TMM + 1) and MAD...\n")
-cat("Filtering lowly expressed genes and transcripts...\n")
+
 sample_cols <- setdiff(names(tx), c("Transcript_ID", "Gene_ID"))
-genes_mat <- as.matrix(genes[, ..sample_cols])
-tx_mat <- as.matrix(tx[, ..sample_cols])
-# Keep genes/transcripts with an average TMM > 1 across samples
-genes_keep <- rowMeans(genes_mat) > 1
-tx_keep <- rowMeans(tx_mat) > 1
-genes_mat <- genes_mat[genes_keep, ]
-tx_mat <- tx_mat[tx_keep, ]
-# Subset the original data.tables to match
-genes <- genes[genes_keep, ]
-tx <- tx[tx_keep, ]
+
+# ---------------------------------------------------------------------------
+# FIX (review ~006): edgeR expression filter BEFORE computing the MAD.
+# Applied on RAW counts (cpm() needs raw), then carried to the TMM matrix.
+# ---------------------------------------------------------------------------
+cat(sprintf("Applying edgeR expression filter: CPM >= %d in >= %d samples...\n",
+            MIN_CPM, MIN_SAMPLES))
+raw <- fread(RAW_TX_FILE)
+setnames(raw, 1, "Transcript_ID")
+
+# align raw to the TMM transcript rows and the same sample columns
+stopifnot(all(sample_cols %in% names(raw)))
+raw_mat <- as.matrix(raw[match(tx$Transcript_ID, raw$Transcript_ID), ..sample_cols])
+rownames(raw_mat) <- tx$Transcript_ID
+if (anyNA(raw_mat[, 1])) {
+  n_missing <- sum(is.na(raw_mat[, 1]))
+  stop(sprintf("%d transcripts in %s not found in %s — cannot filter.",
+               n_missing, TMM_TX_FILE, RAW_TX_FILE))
+}
+
+dge  <- DGEList(counts = raw_mat)
+keep <- rowSums(cpm(dge) >= MIN_CPM) >= MIN_SAMPLES
+cat(sprintf("  Transcripts passing filter: %d / %d (dropped %d)\n",
+            sum(keep), length(keep), sum(!keep)))
+
+tx <- tx[keep]   # <-- the fix: MAD is computed only on filtered transcripts
+
+# ---------------------------------------------------------------------------
+# MAD on log2(TMM + 1)  (metric unchanged)
+# ---------------------------------------------------------------------------
 cat("Calculating log2(TMM + 1) and MAD...\n")
+genes_mat <- as.matrix(genes[, ..sample_cols])
+tx_mat    <- as.matrix(tx[, ..sample_cols])
+
 genes_log <- log2(genes_mat + 1)
-tx_log <- log2(tx_mat + 1)
+tx_log    <- log2(tx_mat + 1)
 gene_mad_values <- rowMads(genes_log)
-tx_mad_values <- rowMads(tx_log)
+tx_mad_values   <- rowMads(tx_log)
+
 genes_mad_dt <- data.table(Gene_ID = genes$Gene_ID, Gene_MAD = gene_mad_values)
-tx_mad_dt <- data.table(Transcript_ID = tx$Transcript_ID, Gene_ID = tx$Gene_ID, Transcript_MAD = tx_mad_values)
+tx_mad_dt    <- data.table(Transcript_ID = tx$Transcript_ID,
+                           Gene_ID = tx$Gene_ID,
+                           Transcript_MAD = tx_mad_values)
 merged_dt <- merge(tx_mad_dt, genes_mad_dt, by = "Gene_ID", all.x = TRUE)
 merged_dt <- merged_dt[Transcript_MAD > 0]
+
 cat("\n=========================================\n")
 cat("TOP 10 TRANSCRIPTS WITH HIGHEST MAD:\n")
 cat("=========================================\n")
-top10_high_tx <- merged_dt[order(-Transcript_MAD)][1:10]
+top10_high_tx <- merged_dt[order(-Transcript_MAD)][seq_len(min(10, .N))]
 print(top10_high_tx)
+dir.create("plots", showWarnings = FALSE)
 fwrite(top10_high_tx, "plots/top10_highest_transcript_MAD.csv")
+
 cat("\n=========================================\n")
-cat("TOP 10 HIGH VAR TRANSCRIPTS + LOW VAR GENES:\n")
+cat("HIGH-VARIANCE TRANSCRIPT vs LOW-VARIANCE GENE (isoform switching):\n")
 cat("=========================================\n")
-# To find high var transcript + low var gene, we can look for the largest difference
-# between Transcript_MAD and Gene_MAD, or the highest ratio.
-# Since Transcript_MAD can be higher than Gene_MAD if the gene has multiple transcripts
-# that are anti-correlated (so the total gene sum is stable but transcripts switch).
-# This is classic "Isoform Switching".
+# Largest (Transcript_MAD - Gene_MAD): a transcript noisier than its gene,
+# which is stable because anti-correlated isoforms keep the total steady.
 merged_dt[, MAD_diff := Transcript_MAD - Gene_MAD]
-top10_switchers <- merged_dt[order(-MAD_diff)][1:1000]
-print(top10_switchers)
-fwrite(top10_switchers, "plots/top1000_isoform_switching.csv")
+top1000_switchers <- merged_dt[order(-MAD_diff)][seq_len(min(1000, .N))]
+fwrite(top1000_switchers, "plots/top1000_isoform_switching.csv")
 fwrite(merged_dt[order(-MAD_diff)], "plots/all_MAD_diff.csv")
-cat("\nData saved to plots/top10_highest_transcript_MAD.csv and plots/top10_isoform_switching.csv\n")
-cat("\n=========================================\n")
-cat("EXPORTING TOP N VARIABLE GENES FOR ENRICHR:\n")
-cat("=========================================\n")
-# 1. Define N and extract the top variable genes by MAD
-N_genes <- 500
-top_genes_dt <- genes_mad_dt[order(-Gene_MAD)][1:N_genes]
-# 2. Load the dictionary we made earlier
-anno_map <- fread("gene_id_to_symbol.tsv")
-# 3. Merge to get the official Gene Symbols
-top_genes_annotated <- merge(top_genes_dt, anno_map, by.x="Gene_ID", by.y="Geneid", all.x=TRUE)
-# 4. Filter for EnrichR
-# We only want genes that actually have a recognized symbol. 
-enrichr_targets <- top_genes_annotated[Symbol != Gene_ID & !is.na(Symbol)]$Symbol
-cat(sprintf("Extracted %d valid Gene Symbols out of the top %d variable genes.\n", 
-            length(enrichr_targets), N_genes))
-# 5. Export as a clean text file for easy copy-pasting
-write.table(enrichr_targets, "plots/EnrichR_input_list.txt", 
-            quote = FALSE, row.names = FALSE, col.names = FALSE)
-cat("List exported to plots/EnrichR_input_list.txt. Ready for the web interface!\n")
-# Extract all valid gene symbols from your merged dataset (where MAD was calculated)
-# We filter out the unannotated loci just like we did for the targets
-background_targets <- anno_map[Symbol != Geneid & !is.na(Symbol)]$Symbol
-write.table(unique(background_targets), "plots/EnrichR_background_list.txt", 
-            quote = FALSE, row.names = FALSE, col.names = FALSE)
-cat(sprintf("Background list exported: %d genes.\n", length(unique(background_targets))))
+
+# ---------------------------------------------------------------------------
+# .rnk export for SnakeGSEA  (protein-coding, symbol-collapsed)
+# ---------------------------------------------------------------------------
 cat("\n=========================================\n")
 cat("PREPARING .rnk FILE FOR SnakeGSEA:\n")
 cat("=========================================\n")
-# 1. Merge your MAD data with the Gene Symbol dictionary
-# We will use the merged_dt from your earlier script
-gsea_data <- merge(merged_dt, anno_map, by.x="Gene_ID", by.y="Geneid", all.x=TRUE)
-# 2. Filter out unannotated genes (GSEA requires official symbols)
+anno_map <- fread(ANNO_FILE)
+
+cat("Extracting protein-coding gene symbols from GTF...\n")
+gtf_file <- GTF_CANDIDATES[file.exists(GTF_CANDIDATES)][1]
+if (!is.na(gtf_file)) {
+  cmd <- sprintf("awk '$3 == \"gene\" && /protein_coding/ {match($0, /gene_name \"([^\"]+)\"/, arr); if (arr[1] != \"\") print arr[1]}' %s", gtf_file)
+  pc_genes <- unique(system(cmd, intern = TRUE))
+  cat(sprintf("Found %d protein-coding genes in GTF.\n", length(pc_genes)))
+} else {
+  cat("Warning: GTF file not found. Skipping protein-coding filter.\n")
+  pc_genes <- NULL
+}
+
+gsea_data <- merge(merged_dt, anno_map, by.x = "Gene_ID", by.y = "Geneid", all.x = TRUE)
 gsea_data <- gsea_data[Symbol != Gene_ID & !is.na(Symbol)]
-# 3. Create the two-column format required by SnakeGSEA
-# We are using MAD_diff to look for pathways enriched for isoform switching
+if (!is.null(pc_genes)) gsea_data <- gsea_data[Symbol %in% pc_genes]
+
 rnk_df <- gsea_data[, .(Symbol, MAD_diff)]
-# 4. Sort by the ranking metric in descending order (CRITICAL for GSEA)
-# 4. Collapse duplicate Gene Symbols by taking the maximum MAD_diff
-# This is CRITICAL for GSEA, which expects exactly one value per gene symbol
 rnk_df <- rnk_df[, .(MAD_diff = max(MAD_diff, na.rm = TRUE)), by = Symbol]
-# 5. Sort by the ranking metric in descending order
+rnk_df <- rnk_df[!is.infinite(MAD_diff) & !is.na(MAD_diff)]
 rnk_df <- rnk_df[order(-MAD_diff)]
-# 5. Export as a tab-separated file WITHOUT column names
-# 6. Export as a tab-separated file WITHOUT column names
-# SnakeGSEA will pick up any .rnk file in the directory
-fwrite(rnk_df, "isoform_switching.rnk", sep="\t", col.names=FALSE)
-cat("Exported isoform_switching.rnk successfully.\n")
-cat("Exported isoform_switching.rnk successfully (Duplicates collapsed).\n")
-cat("Ready to execute: snakemake -p -j N_CORES all\n")
+fwrite(rnk_df, "isoform_switching.rnk", sep = "\t", col.names = FALSE)
+cat(sprintf("Exported isoform_switching.rnk (%d genes).\n", nrow(rnk_df)))
+
+cat("\n=========================================\n")
+cat("EXPORTING TOP-N VARIABLE GENES FOR ENRICHR:\n")
+cat("=========================================\n")
+enrichr_targets <- head(rnk_df$Symbol, N_ENRICHR)
+write.table(enrichr_targets, "plots/EnrichR_input_list.txt",
+            quote = FALSE, row.names = FALSE, col.names = FALSE)
+cat(sprintf("EnrichR input list: %d symbols.\n", length(enrichr_targets)))
+
+write.table(rnk_df$Symbol, "plots/EnrichR_background_list.txt",
+            quote = FALSE, row.names = FALSE, col.names = FALSE)
+cat(sprintf("EnrichR background list: %d genes.\n", nrow(rnk_df)))
+cat("Done.\n")

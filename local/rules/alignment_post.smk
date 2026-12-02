@@ -246,3 +246,21 @@ rule symlink_star_bai_short:
         "star/{sample}.bai"
     shell:
         "mkdir -p star; ln -sfr {input} {output}"
+
+rule bam_to_cram: 
+    input:
+        "Results/pass2/{sample}/Aligned.sortedByCoord.out.bam", 
+    output:
+        "Results/cram/{sample}/Aligned.sortedByCoord.out.cram"
+    params:
+        threads = config["CORES"]["samtools"],
+        genome = GENCODE_GENOME_FASTA
+    shell:
+        """
+        mkdir -p Results/cram/{wildcards.sample} &&
+        samtools view -@ {params.threads} -T {params.genome} -C -o {output} {input}
+        """
+
+rule all_cram:
+    input:
+        expand("Results/cram/{sample}/Aligned.sortedByCoord.out.cram", sample=SAMPLES)

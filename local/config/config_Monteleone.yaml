@@ -322,3 +322,25 @@ GSEA_PUBLISH_HOST: 192.168.186.10
 GSEA_PUBLISH_USER: aleone
 GSEA_PUBLISH_REPLACE_FROM: \/home
 GSEA_PUBLISH_REPLACE_TO: /home/aleone/SnakeGSEA/dataset/v1
+
+
+# --- PathSeq (GATK) ---
+# Build the reference once with:  snakemake all_pathseq_reference
+PATHSEQ:
+  ref_dir: "/home/reference_data/bioinfotree/task/pathseq"  
+  threads: 16                  # Spark local[N] cores
+  java_mem: "64g"
+  min_clipped_read_length: 60
+  min_score_identity: 0.9
+  identity_margin: 0.02
+  extra: ""
+  build:                       # only used by all_pathseq_reference
+    host_fasta: "/home/reference_data/bioinfotree/task/gencode/dataset/hsapiens/46/GRCh38.p14.genome.fa"
+    refseq_catalog_release: "237"
+    java_mem: "200g"
+    groups:                    # bacteria: Complete Genome only => subset of Kraken2 PlusPF
+      bacteria: {categories: "reference genome,representative genome", levels: "Complete Genome"}
+      archaea:  {categories: "reference genome,representative genome", levels: "all"}
+      viral:    {categories: "all", levels: "Complete Genome"}
+      fungi:    {categories: "reference genome,representative genome", levels: "all"}
+      protozoa: {categories: "reference genome,representative genome", levels: "all"}

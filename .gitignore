@@ -5,3 +5,6 @@ local/env/conda
 *.simg
 local/container/
 .envrc
+.vscode/settings.json
+.gitignore
+.claude

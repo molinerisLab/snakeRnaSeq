@@ -502,21 +502,25 @@ rule star_align_first_pass:
     params:
         tmpdir=lambda wc, output: os.path.dirname(output.sj),
         read_cmd=config["STAR"]["readFilesCommand"],
-        limitSjdb=config["STAR"]["limitSjdbInsertNsj"],
-        extra=lambda wc: build_star_flags(config["STAR"].get("EXTRA_PASS1", {})),
+        outfiltermultimapnmax=config["STAR"]["outFilterMultimapNmax"],
+        outFilterMismatchNoverLmax=config["STAR"]["outFilterMismatchNoverLmax"],
+        outFilterMultimapScoreRange=config["STAR"]["outFilterMultimapScoreRange"],
+        outFilterMismatchNmax=config["STAR"]["outFilterMismatchNmax"],       
     shell:
         """
         mkdir -p {params.tmpdir}
         STAR \
             --runThreadN {threads} \
-            --genomeDir {input.idx} \
             --genomeLoad LoadAndKeep \
+            --genomeDir {input.idx} \
             --readFilesIn {input.fq} \
             --readFilesCommand {params.read_cmd} \
-            --limitSjdbInsertNsj {params.limitSjdb} \
             --outFileNamePrefix {params.tmpdir}/{wildcards.sample}_ \
+            --outFilterMultimapNmax {params.outfiltermultimapnmax} \
             --outSAMtype None \
-            {params.extra} \
+            --outFilterMismatchNoverLmax {params.outFilterMismatchNoverLmax} \
+            --outFilterMismatchNmax {params.outFilterMismatchNmax} \
+            --outFilterMultimapScoreRange {params.outFilterMultimapScoreRange}
             > {log} 2>&1
         """
 
@@ -576,35 +580,47 @@ rule star_second_pass:
         "Results/pass2/{sample}/{sample}_star_pass2.log",
     params:
         out_samtype=config["STAR"]["OUT_SAM_TYPE"],
-        outfiltermultimapnmax=config["STAR"]["OUT_FILTER_MULTIMAP_NMAX"],
+        outfiltermultimapnmax=config["STAR"]["outFilterMultimapNmax"],
         quant_mode=config["STAR"]["quantMode"],
         sjdbOver=config["STAR"]["sjdbOverhang"],
         read_cmd=config["STAR"]["readFilesCommand"],
-        limitSjdb=config["STAR"]["limitSjdbInsertNsj"],
         tmpdir=lambda wc, output: os.path.dirname(output.bam),
+        star_tmp=lambda wc: f"/mnt/nvme_raid0/tmp/star_pass2/{wc.sample}",
         save_unmapped=config["STAR"]["SAVE_UNMAPPED"],
-        extra=lambda wc: build_star_flags(config["STAR"].get("EXTRA_PASS2", {})),
+        outFilterMismatchNoverLmax=config["STAR"]["outFilterMismatchNoverLmax"],
+        outstrandfield = config["STAR"]["OUT_SAM_STRAND_FIELD"],
+        out_sam_attributes = config["STAR"]["OUT_SAM_ATTRIBUTES"],
+        outFilterMultimapScoreRange=config["STAR"]["outFilterMultimapScoreRange"],
+        outFilterMismatchNmax=config["STAR"]["outFilterMismatchNmax"],
+        outFilterType = config["STAR"]["EXTRA_PASS2"]["outFilterType"],
+        limitSjdbInsertNsj = config["STAR"]["EXTRA_PASS2"]["limitSjdbInsertNsj"],
     shell:
         """
         mkdir -p {params.tmpdir}
         mkdir -p Results/pass2/unmapped
-
+        rm -rf {params.star_tmp}
+        mkdir -p $(dirname {params.star_tmp})
         STAR \
             --runThreadN {threads} \
             --genomeDir {input.idx} \
+            --genomeLoad NoSharedMemory \
             --readFilesIn {input.fq} \
             --readFilesCommand {params.read_cmd} \
-            --outSAMstrandField intronMotif \
+            --outSAMstrandField {params.outstrandfield} \
             --outFilterMultimapNmax {params.outfiltermultimapnmax} \
             --sjdbFileChrStartEnd {input.sj} \
             --sjdbOverhang {params.sjdbOver} \
-            --limitSjdbInsertNsj {params.limitSjdb} \
-            --genomeLoad NoSharedMemory \
             --outFileNamePrefix {params.tmpdir}/ \
             --outSAMtype {params.out_samtype} \
             --quantMode {params.quant_mode} \
+            --outSAMattributes {params.out_sam_attributes} \
+            --outFilterMismatchNoverLmax {params.outFilterMismatchNoverLmax} \
+            --outFilterMismatchNmax {params.outFilterMismatchNmax} \
+            --outFilterMultimapScoreRange {params.outFilterMultimapScoreRange} \
+            --outFilterType {params.outFilterType} \
+            --limitSjdbInsertNsj {params.limitSjdbInsertNsj} \
+            --outTmpDir {params.star_tmp} \
             $([ "{params.save_unmapped}" = "FASTQ" ] && echo "--outReadsUnmapped Fastx --outSAMunmapped Within" || echo "") \
-            {params.extra} \
             > {log} 2>&1
 
         if [ "{params.save_unmapped}" = "FASTQ" ]; then
@@ -615,6 +631,8 @@ rule star_second_pass:
                 gzip -c {params.tmpdir}/Unmapped.out.mate2 > Results/pass2/unmapped/{wildcards.sample}_unmapped_R2.fastq.gz
             fi
         fi
+        rm -rf {params.star_tmp}
+        rm -f {params.tmpdir}/Unmapped.out.mate1 {params.tmpdir}/Unmapped.out.mate2
         """
 
 

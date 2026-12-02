@@ -21,10 +21,11 @@ TMPDIR: "/tmp"                # scratch for intermediate files; point to a large
 
 # --- Kraken2 / Bracken databases ---
 kraken_db:       "/mnt/nvme_raid0/molinerislab/GTDB/v226"                                  # pass2 (main) DB
-kraken_db_pass1: "/home/reference_data/bioinfotree/task/kraken/dataset/hs_mm_db/" # pass1 host-removal DB
+kraken_db_pass1: "/home/reference_data/bioinfotree/task/kraken/dataset/k2_pluspf_20260226" # pass1 host-removal DB
 kraken_db_nr:    "/home/reference_data/bioinfotree/task/kraken/nobackup/k2_nt"              # nt/nr DB
 kraken_k2d:      "/home/reference_data/bioinfotree/task/kraken/nobackup/k2_pluspf_20250402/taxo.k2d"
-bwa_db: "/home/molinerislab/NeriMetagenome/Reference_genome/bwa/GRCh38.p14.genome.fa"
+bwa_db: "/home/molinerislab/isoforms_Isella/dataset/Monteleone/index/index"
+CHM13_DB: "/home/nobackup/home/reference_data/bioinfotree/task/gencode/dataset/hsapiens/T2T-CHM13v2.0/bwa_mem2_index/GCF_009914755.1_T2T-CHM13v2.0"
 # --- MetaPhlAn4 ---
 metaphlan_db:    "/home/reference_data/bioinfotree/task/metaphlan/dataset/nobackup/mpa_vJan25_CHOCOPhlAnSGB_202503"
 metaphlan_index: "mpa_vJan25_CHOCOPhlAnSGB_202503"
@@ -37,6 +38,13 @@ kaiju:
   db_Nodes: "/mnt/nobackup/home/reference_data/bioinfotree/task/kaiju/nodes.dmp"
   db_FMI:   "/mnt/nobackup/home/reference_data/bioinfotree/task/kaiju/kaiju_db_nr_euk.fmi"
   db_Names: "/mnt/nobackup/home/reference_data/bioinfotree/task/kaiju/names.dmp"
+
+
+# Samples for optional sub-analyses: regex matched against the sample name ("" = all samples)
+SAMPLE_SUBSETS:
+  STAR: ""     # ALL_star                  e.g. "^RNA_"
+  CHM13: ""    # all_star_chm              e.g. "^RNA"
+  BWA: ""      # all_bwa, all_bwa_chm13    e.g. "^DNA_"
 
 
 # ============================================================================
@@ -55,7 +63,7 @@ CORES:
 # 3. EXPERIMENT INFO
 # ============================================================================
 
-LAYOUT: "SINGLE"    # SINGLE | PAIRED
+LAYOUT: "PAIRED"    # SINGLE | PAIRED
 STRANDED: "0"       # 0 -> unstranded, 1 -> forward, 2 -> reverse  (kept quoted: consumed as a string in shell)
 aligner: "star"     # star | bwa
 TRIMMER: "fastp"    # fastp | trimgalore
@@ -71,45 +79,75 @@ UCSC_VERSION: hg38
 
 GENCODE:
   SPECIES: "hsapiens"                          # hsapiens | mmusculus | mmusculus_hsapiens_combined
-  VERSION: "46"                                # 32 | M23
-  GENOME: "GRCh38.p14"                         # GRCh38.primary_assembly | GRCm38.primary_assembly
+  VERSION: "50"                                # 32 | M23
+  GENOME: "GRCh38.primary_assembly"                         # GRCh38.primary_assembly | GRCm38.primary_assembly
   ANNOTATION: "primary_assembly.annotation"    # primary_assembly.annotation | basic.annotation
 
 # NOTE: top-level VERSION duplicates GENCODE.VERSION. Kept for backward compatibility
 #       with rules that read config["VERSION"] directly. Keep the two in sync.
-VERSION: "46"
+VERSION: "50"
 
+BWA:
+  MIN_ALIGNMENT_SCORE: 30
 
 # ============================================================================
 # 5. ALIGNMENT (STAR)
 # ============================================================================
 
-STAR_MODE: "two_pass_manual"   # single_pass | two_pass_manual | two_pass_basic
+STAR_MODE: "single_pass"   # single_pass | two_pass_manual | two_pass_basic
 STAR:
-  # Input / Output
-  OUT_SAM_TYPE: "BAM SortedByCoordinate"
+  OUT_SAM_TYPE: "BAM SortedByCoordinate" #BAM SortedByCoordinate
+  OUT_SAM_ATTRIBUTES: "All" 
+  OUT_SAM_STRAND_FIELD: "None"
   readFilesCommand: "zcat"
   ADDITIONAL_OUTPUT: ""
-  quantMode: "GeneCounts TranscriptomeSAM"
-  # Alignment Filters
-  OUT_FILTER_TYPE: "BySJout"
-  OUT_FILTER_MULTIMAP_NMAX: 2000
-  OUT_FILTER_MISMATCH_NMAX: 999
-  OUT_FILTER_MISMATCH_NOVER_LMAX: 0.04
-  outSAMmultNmax: 1
-  MULTIMAP_SCORE_RANGE: 1
-  # Alignment Splicing/Introns
-  ALIGN_SJ_OVERHANG_MIN: 8
-  ALIGN_SJDB_OVERHANG_MIN: 1
-  ALIGN_INTRON_MIN: 20
-  ALIGN_INTRON_MAX: 1000000
-  ALIGN_MATES_GAP_MAX: 1000000
-  # Additional Parameters
-  sjdbOverhang: 149
+  quantMode: "GeneCounts"
+  OUT_FILTER_MULTIMAP_NMAX: 2000       
+  sjdbOverhang: "149"
   limitSjdbInsertNsj: 1376300
-  SAVE_UNMAPPED: "FASTQ"   # BAM | FASTQ
-  # Version
+  SAVE_UNMAPPED: "FASTQ"                # BAM | FASTQ
   VERSION: "2.7.11b"
+  GENOME_DIR_CHM: "/home/reference_data/bioinfotree/task/gencode/dataset/hsapiens/T2T-CHM13v2.0/GCF_009914755.1_T2T-CHM13v2.0.star_index/2.7.11a"
+  # ------------------------------------------------------------------------
+  # Optional tuning flags, consumed via build_star_flags() in the rule.
+  # RULE: blank value ("") or absent key  ->  flag omitted  ->  STAR default.
+  # ------------------------------------------------------------------------
+  EXTRA_PASS1:
+    outFilterType: "Normal"
+    outFilterMultimapScoreRange: 3
+    outFilterMismatchNoverLmax: 0.04
+    outFilterMismatchNmax: 999
+    outFilterMultimapNmax: 10
+
+  EXTRA_PASS2:
+    # --- alignment filters (migrated from your flat keys) ---
+    outFilterType: "Normal"            # default Normal
+    winAnchorMultimapNmax: 2000
+    outFilterMismatchNmax: 999          # default 999 (effectively off)
+    outFilterMismatchNoverReadLmax: 0.04    # default 0.3   (was OUT_FILTER_MISMATCH_NOVER_LMAX)
+    outSAMstrandField: ""
+    outSAMmultNmax: 1                   # default -1 (output all); 1 = one line per read
+    outFilterMultimapScoreRange: 1      # default 1     (was MULTIMAP_SCORE_RANGE)
+    # --- splicing / introns (migrated) ---
+    alignSJoverhangMin: 8               # default 5     (was ALIGN_SJ_OVERHANG_MIN)
+    alignSJDBoverhangMin: 1             # default 3     (was ALIGN_SJDB_OVERHANG_MIN)
+    alignIntronMin: 20                  # default 21    (was ALIGN_INTRON_MIN)
+    alignIntronMax: 1000000             # default 0 (=winBinNbits rule); (was ALIGN_INTRON_MAX)
+    alignMatesGapMax: 1000000           # default 0 (=winBinNbits rule); (was ALIGN_MATES_GAP_MAX)
+    outFilterScoreMinOverLread: "0.3"      # default 0.66  -> e.g. 0.3 recovers partial-host reads
+    outFilterMatchNminOverLread: "0.3"     # default 0.66  -> lower together with the line above
+    outFilterMatchNmin: ""              # default 0
+    seedSearchStartLmax: ""             # default 50    -> lower helps map short/partial reads
+
+    # --- SAM/MAPQ + attributes ---
+    outSAMmapqUnique: ""                # default 255   -> set 60 for GATK/downstream compatibility
+    outSAMattributes: ""                # default Standard (NH HI AS nM); e.g. "NH HI AS nM MD"
+
+    # --- alignment ends ---
+    alignEndsType: ""                   # default Local; "EndToEnd" forbids soft-clipping (stricter)
+
+    # --- chimeric reads (host fusion/chimera diagnosis) ---
+    chimSegmentMin: ""                  # default 0 (off); set >0 to report chimeric reads separately
 
 
 # ============================================================================
@@ -182,11 +220,11 @@ BEDGRAPH_FILTER: "100"
 USE_K2_DAEMON: true
 SAVE_UNCLASSIFIED: true
 
-kraken_options: ""
+kraken_options: "--minimum-hit-groups 5"
 kraken_extract_taxid: "150191"
 
 BRACKEN:
-  braken_read_len: 100
+  braken_read_len: 50
   braken_min_reads: 5
   braken_level: "S"
 

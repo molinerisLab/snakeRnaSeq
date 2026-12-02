@@ -7,7 +7,7 @@ rule split_bam_ribo:
 	input:
 		bam="{path}.bam",
 		bam_idx="{path}.bam.bai",
-		ribosome_bed=GENCODE_DIR+"/primary_assembly.annotation.rRNA_complete.bed"
+		ribosome_bed=GENCODE_DIR+"/primary_assembly.annotation.rRNA_complete_combined.bed" #todo: flag se uso combined
 	output:
 		ribo_ex="{path}.ribo.ex.bam",
 		ribo_in="{path}.ribo.in.bam",
@@ -167,15 +167,34 @@ rule get_Gep:
 
 # GEP.count%exp_filter.gz: GEP.count%gz GEP.count.cpm.expressed_genes
 # 	zcat $< | filter_1col --header 1 1 <(cut -f 1 $^2) | gzip > $@
-
-rule Gep_filter:
+rule Gep_filter_2:
     input:
-        GEP_count="GEP.count{filter}gz",
-        GEP_cpm="GEP.count.cpm.expressed_genes"
-    output: 
-        "GEP.count{filter}exp_filter.gz"
-    shell: 
-        "zcat {input.GEP_count} | filter_1col --header 1 1 <(cut -f 1 {input.GEP_cpm}) | gzip > {output}"
+        GEP_count="filtering/{level}/GEP.count.gz",
+        GEP_cpm="filtering/{level}/GEP.count.cpm.expressed_genes"
+    output:
+        "filtering/{level}/GEP.count.exp_filter.gz"
+    wildcard_constraints:
+        level="genes|transcripts"
+    shell:
+        r"""
+        zcat {input.GEP_count} \
+        | awk 'BEGIN{{FS=OFS="\t"}} {{gsub(/^"|"$/, "", $1); print}}' \
+        | filter_1col --header 1 1 <(cut -f 1 {input.GEP_cpm}) \
+        | gzip > {output}
+        """
+
+# rule Gep_filter:
+#     input:
+#         GEP_count="filtering/{level}/GEP.count.gz",
+#         GEP_cpm="filtering/{level}/GEP.count.cpm.expressed_genes"
+#     output:
+#         "filtering/{level}/GEP.count.exp_filter.gz"
+#     wildcard_constraints:
+#         level="genes|transcripts"
+#     output: 
+#         "filtering/{level}/GEP.count{filter}exp_filter.gz"
+#     shell: 
+#         "zcat {input.GEP_count} | filter_1col --header 1 1 <(cut -f 1 {input.GEP_cpm}) | gzip > {output}"
 
 # GEP.count%.metadata.max_exp_in_condition.gz: GEP.count%.metadata.gz
 # 	bawk 'NR>1 {print $$GeneID";"$$$(DGE_CONDITON),$$exp}' $< | bsort -k1,1 | stat_base -g -a | tr ";" "\t" | find_best 1 3 | gzip > $@
@@ -202,16 +221,22 @@ rule GEP_metadata:
 # 	zcat $< | matrix2tab | bawk '$$3>$(EXPRESSED_GENES_MIN_CPM)  {print $$1}' | symbol_count |bawk '$$2>=$(MIN_NUM_OF_EXPRESSED_SAMPLE)'> $@
 
 rule expressed_genes:
-    input: 
-        "GEP.count.cpm.gz"
-    output: 
-        "GEP.count.cpm.expressed_genes"
-    params: 
+    input:
+        "filtering/{level}/GEP.count.cpm.gz"
+    output:
+        "filtering/{level}/GEP.count.cpm.expressed_genes"
+    wildcard_constraints:
+        level="genes|transcripts"
+    params:
         expressed=config["DGE"]["EXPRESSED_GENES_MIN_CPM"],
         min_sample=config["DGE"]["MIN_NUM_OF_EXPRESSED_SAMPLE"]
-    shell: """
-        zcat {input} | matrix2tab | bawk '$3>{params.expressed}  {{print $1}}' | symbol_count |bawk '$2>={params.min_sample}'> {output}
-    """
+    shell:
+        """
+        zcat {input} | matrix2tab |
+        bawk '$3>{params.expressed} {{print $1}}' |
+        symbol_count |
+        bawk '$2>={params.min_sample}' > {output}
+        """
 
 
 rule gene_length:
@@ -249,17 +274,56 @@ rule rpk:
 # 	(echo -n "Geneid"; cat $@.tmp) | gzip > $@
 # 	rm $@.tmp
 
-rule cpm:
-    input: 
-        "GEP.count{filter}gz"
-    output: 
-        "GEP.count{filter}cpm.gz"
-    shell: """
-        zcat {input} | grep -v "Geneid"  > {input}.fixed;
-        r -e 'library(edgeR); x<-read.table("{input}.fixed", header=T,check.names=FALSE,row.names=1); write.table(cpm(x, normalized.lib.sizes=FALSE), "{output}.tmp", append=T, sep="\t", quote=F, col.names=NA, row.names = T)';
-        (echo -n "Geneid"; cat {output}.tmp) | gzip > {output}
-        rm {input}.fixed {output}.tmp
-    """
+rule cpm_header:
+    input:
+        "filtering/{level}/GEP.count.gz"
+    output:
+        "filtering/{level}/GEP.count.cpm.gz"
+    wildcard_constraints:
+        level="genes|transcripts"
+    shell:
+        r"""
+        Rscript -e '
+        library(edgeR)
+
+        x <- read.table(
+            gzfile("{input}"),
+            header = TRUE,
+            sep = "\t",
+            check.names = FALSE,
+            row.names = 1
+        )
+
+        cpm_mat <- cpm(x, normalized.lib.sizes = FALSE)
+
+        out <- data.frame(
+            Geneid = rownames(cpm_mat),
+            cpm_mat,
+            check.names = FALSE
+        )
+
+        write.table(
+            out,
+            gzfile("{output}"),
+            sep = "\t",
+            quote = FALSE,
+            row.names = FALSE,
+            col.names = TRUE
+        )
+        '
+        """
+
+# rule cpm:
+#     input: 
+#         "GEP.count{filter}gz"
+#     output: 
+#         "GEP.count{filter}cpm.gz"
+#     shell: """
+#         zcat {input} | grep -v "Geneid"  > {input}.fixed;
+#         r -e 'library(edgeR); x<-read.table("{input}.fixed", header=T,check.names=FALSE,row.names=1); write.table(cpm(x, normalized.lib.sizes=FALSE), "{output}.tmp", append=T, sep="\t", quote=F, col.names=NA, row.names = T)';
+#         (echo -n "Geneid"; cat {output}.tmp) | gzip > {output}
+#         rm {input}.fixed {output}.tmp
+#     """
 
 # GEP.count.rpk.cpm.gz: GEP.count.rpk.gz
 # 	echo -n "Geneid" | gzip >$@
@@ -387,9 +451,9 @@ rule GEP_count_ltmm:
 
 rule GEP_exp_filter_ltmm:
     input: 
-        "GEP.count.exp_filter.gz"
+        "filtering/transcripts/GEP.count.exp_filter.gz"
     output: 
-        "GEP.count.exp_filter.ltmm.gz"    
+        "filtering/transcripts/GEP.count.exp_filter.ltmm.gz"    
     shell: """
         r -e 'library(edgeR);\
         x <- read.table("{input}", header=T,check.names=FALSE,row.names=1);\

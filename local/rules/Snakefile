@@ -54,7 +54,8 @@ include: "../../local/rules/DGE.smk"
 include: "../../local/rules/venn_heatmap.smk"
 include: "../../local/rules/metagenome.smk"
 include: "../../local/rules/Isoforms.smk"
-include: "../../local/rules/GSEA.smk"
+#include: "../../local/rules/GSEA.smk"
+include: "../../local/rules/pathseq.smk"
 
 ###############
 #   Ruleorder   #

@@ -1,61 +1,51 @@
+name: transcript_env
 channels:
-  - molinerislab
   - conda-forge
   - bioconda
+  - molinerislab
+  - bcbio
   - defaults
-
 dependencies:
-  # Core Python and utilities
-  - python=3.12
-  - pip
-  - pysam
-  - bx-python
-  - htslib          
-  - zstd
-  - pkg-config   
-
-  # Quality control and trimming
-  - fastp
-  - fastqc
+  - krakentools
+  - certifi
   - multiqc
-  - trim-galore
-  - rseqc
-
-  # Alignment tools
+  - async
+  - fastqc
   - star
-  - samtools
-  - sambamba
-
-  # Quantification tools
-  - subread
-  - salmon
-  - kallisto
-  - stringtie
-
-  # R and packages
-  - r-base=4.3
-  - r-tidyverse
-  - r-optparse
-  # Bioconductor packages
-  - bioconductor-edger
-  - bioconductor-deseq2
-  - bioconductor-limma
-  - bioconductor-biobase
-
-  # Custom Data Manipulation Tools
+  - openssl
+  - snakemake
+  - pip
+  - python
   - tabular_data_manipulation
-  - symbol_count
-  - matrix2tab
+  - krona
+  - ca-certificates
+  - bwa
+  - kraken2
   - matrix_reduce
-  - filter_1col
+  - typer
+  - dap
   - bawk
-  - translate
-  - transpose
-  - bsort
-  - find_best
+  - biopython
+  - samtools
   - tab2xlsx
-
-  # Alternative splicing analysis
-  - pip:
-      - spladder
-      
+  - bsort
+  - subread
+  - pandas
+  - bracken
+  - transpose
+  - translate
+  - matrix2tab
+  - find_best
+  - seqtk
+  - gffread
+  - ncbi-datasets-cli
+  - igv
+  - trinity
+  - diamond
+  - transdecoder
+  - megahit
+  - seqkit
+  - minimap2
+  - r-optparse
+  - bioconductor-geoquery
+  - bwa-mem2

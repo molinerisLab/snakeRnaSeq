@@ -37,18 +37,18 @@ rule plot_top_mad_transcripts_ltmm:
         """
 
 
-rule build_gene_level_mad_table_run27:
+rule build_gene_level_mad_table:
     input:
-        gene_mad="statistics_v2/mad_ltmm/run27/gene_MAD.tsv",
-        transcript_audit="statistics_v2/mad_ltmm/run27/transcript_gene_MAD_audit.tsv",
+        gene_mad="statistics_v2/mad_ltmm/{run}/gene_MAD.tsv",
+        transcript_audit="statistics_v2/mad_ltmm/{run}/transcript_gene_MAD_audit.tsv",
         raw_genes="filtering/genes/GEP.count.gz",
         metadata="metadata.txt",
         gtf="/home/reference_data/bioinfotree/task/gencode/dataset/hsapiens/46/primary_assembly.annotation.gtf",
         rscript="../../local/src/gene_level_mad_table.R"
     output:
-        "statistics_v2/mad_ltmm/run27/gene_transcript_MAD_audit.tsv"
+        "statistics_v2/mad_ltmm/{run}/gene_transcript_MAD_audit.tsv"
     params:
-        min_samples=27
+        min_samples=config["DGE"]["MIN_NUM_OF_EXPRESSED_SAMPLE"]
     threads: 1
     resources:
         mem_mb=8000

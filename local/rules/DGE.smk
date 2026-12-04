@@ -199,8 +199,7 @@ rule max_exp_in_cond:
 rule exp_in_cond:
     input:
         deg_out = "{folder}/{path}.toptable_clean.ALL_contrast.mark_seqc.header_added.gz", 
-        # gep = "{folder}/GEP.count.exp_filter.ltmm.metadata.exp_genes_condition.matrix.gz"
-        gep = "GEP.count.exp_filter.ltmm.metadata.exp_genes_condition.matrix.gz"
+        gep = "{folder}/GEP.count.exp_filter.ltmm.metadata.exp_genes_condition.matrix.gz"
     output:
         "{folder}/{path}.toptable_clean.ALL_contrast.mark_seqc.exp_in_condition.header_added.gz"
     shell:"""
@@ -210,7 +209,7 @@ rule exp_in_cond:
 rule filter_genes:
     input: 
         deg_out = "{path}.toptable_clean.ALL_contrast.mark_seqc.{expression}.header_added.gz", 
-        gep = "GEP.{analysis}.gz"
+        gep = "{folder}/GEP.{analysis}.gz"
     output: 
         "{path}.toptable_clean.ALL_contrast.mark_seqc.{expression}.header_added.{analysis}.gz"
     shell:"""

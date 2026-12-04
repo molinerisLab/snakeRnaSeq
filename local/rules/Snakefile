@@ -49,6 +49,7 @@ include: "../../local/rules/venn_heatmap.smk"
 include: "../../local/rules/metagenome.smk"
 include: "../../local/rules/Isoforms.smk"
 include: "../../local/rules/plot.smk"
+include: "../../local/rules/dge_expression.smk"
 
 if os.path.exists("Snakefile_versioned.sk"):
     include: "Snakefile_versioned.sk"
@@ -68,6 +69,7 @@ elif config["LAYOUT"] == "PAIRED":
     ruleorder: star_align_pe > star_align_se
     
 ruleorder: featurecounts > split_bam_ribo
+ruleorder: dge_ltmm > ltmm
 
 ##############
 # Rules ALL  #

@@ -17,7 +17,6 @@ rule split_bam_ribo:
 		"split_bam.py -i {input.bam} -r {input.ribosome_bed} -o {wildcards.path}.ribo > {wildcards.path}.summary"
 
 
-
 rule featurecounts:
 	input:
 		bam="{path}.bam",
@@ -150,7 +149,6 @@ rule usable_reads_all:
 		"matrix_reduce -t 'star/*.usable_reads' "
 		"| translate -a -r {input.ribo_ex_matrix} 1"
 		"| bawk 'BEGIN{{print \"sample\",\"tot\",\"unmap\",\"ribo\",\"non_ribo_multi_map\",\"non_ribo_uniq_map\",\"Assigned\",\"Unassigned_Ambiguity\",\"Unassigned_NoFeatures\"}} {{print}}' > {output}"
-
 
 
 rule get_Gep:
@@ -600,7 +598,7 @@ rule GEP_count_log2r:
 rule GEP_count_metadata:
     input: 
         GEP="GEP.count.{filter}.gz",
-        metadata="metadata.txt"
+        metadata="metadata.tsv"
     output: 
         "GEP.count.{filter}.metadata.gz"
     shell:"""

@@ -53,16 +53,16 @@ rule order_level_barplot:
 #         """
 
 
-# # rule reads_human_contam_classified:
-# #     output:
-# #             "Plots/classified_vs_human_contaminant_barplot_normalized.png", 
-# #             "Plots/classified_vs_human_contaminant_barplot_percentage.png"       
-# #     params:
-# #         split_by=config["split_by"]
-# #     shell: 
-# #         """
-# #         Rscript src/plot_reads.R
-# #         """
+# rule reads_human_contam_classified:
+#     output:
+#             "Plots/classified_vs_human_contaminant_barplot_normalized.png", 
+#             "Plots/classified_vs_human_contaminant_barplot_percentage.png"       
+#     params:
+#         split_by=config["split_by"]
+#     shell: 
+#         """
+#         Rscript src/plot_reads.R
+#         """
 
 rule top_taxa_per_sample:
     input:
@@ -197,28 +197,28 @@ rule clr_pca:
 ### Batch-aware summary plotting ###
 ############################################
 
-# rule prepare_inputs:
-#     input:
-#         abundance="bracken_merged_abundances.num.taxid_collapsed.cleaned.txt",
-#         metadata="metadata.txt",
-#         top_table="DGE/edger.toptable_clean.ALL_contrast.mark_seqc.header_added.xlsx"
-#     output:
-#         filtered_abundance="abundance.noKIS.tsv",
-#         filtered_metadata="metadata.noKIS.tsv",
-#         top_table_tsv="top_table.tsv"
-#     params:
-#         script="../../local/src/prepare_inputs.R"
-#     shell:
-#         """
-#         mkdir -p plots/
-#         Rscript {params.script} \
-#             {input.abundance} \
-#             {input.metadata} \
-#             {input.top_table} \
-#             {output.filtered_abundance} \
-#             {output.filtered_metadata} \
-#             {output.top_table_tsv}
-#         """
+rule prepare_inputs:
+    input:
+        abundance="bracken_merged_abundances.num.taxid_collapsed.cleaned.txt",
+        metadata="metadata.txt",
+        top_table="DGE/edger.toptable_clean.ALL_contrast.mark_seqc.header_added.xlsx"
+    output:
+        filtered_abundance="abundance.noKIS.tsv",
+        filtered_metadata="metadata.noKIS.tsv",
+        top_table_tsv="top_table.tsv"
+    params:
+        script="../../local/src/prepare_inputs.R"
+    shell:
+        """
+        mkdir -p plots/
+        Rscript {params.script} \
+            {input.abundance} \
+            {input.metadata} \
+            {input.top_table} \
+            {output.filtered_abundance} \
+            {output.filtered_metadata} \
+            {output.top_table_tsv}
+        """
 
 
 rule pca:
@@ -359,3 +359,109 @@ rule story13_summary_plots:
         "story13/tables/top_taxa_batch_direction_summary.tsv",
         "story13/plots/batch_logFC_consistency.pdf"
 
+
+###############################################################################
+# METAGENOMICS: QC-selected cohort, final CLR, edgeR, and target surveillance.
+###############################################################################
+
+rule ALL_METAGENOME_PLOTS:
+    input:
+        "plots/metagenome/community_composition_selected.pdf",
+        "plots/metagenome/clr_pca_final.pdf",
+        "plots/metagenome/clr_pca_selected_all_taxa.pdf",
+        "plots/metagenome/aitchison_distances_final.pdf",
+        "plots/metagenome/pca_coordinates.tsv",
+        "plots/metagenome/community_sample_audit.tsv",
+        "plots/metagenome/volcano_resistant_vs_control.pdf",
+        "plots/metagenome/abundance_vs_logFC.pdf",
+        "plots/metagenome/nominal_pvalue_histogram.pdf",
+        "plots/metagenome/top_taxa_clr_heatmap.pdf",
+        "plots/metagenome/top_candidate_sample_abundances.pdf",
+        "plots/metagenome/top_candidate_taxa.tsv",
+        "plots/metagenome/target_detection_heatmap.pdf",
+        "plots/metagenome/target_detection_by_sample.tsv",
+        "plots/metagenome/target_detection_summary.tsv"
+
+
+rule metagenome_community_plots:
+    input:
+        counts="analysis/counts.selected.tsv",
+        metadata="analysis/metadata.selected.tsv",
+        clr="analysis/abundances.cleaned.clr_all.tsv"
+    output:
+        composition="plots/metagenome/community_composition_selected.pdf",
+        pca="plots/metagenome/clr_pca_final.pdf",
+        pca_selected="plots/metagenome/clr_pca_selected_all_taxa.pdf",
+        distances="plots/metagenome/aitchison_distances_final.pdf",
+        coordinates="plots/metagenome/pca_coordinates.tsv",
+        audit="plots/metagenome/community_sample_audit.tsv"
+    params:
+        script="../../local/src/plot_metagenome.R",
+        top_n=config.get("PLOT_METAGENOME", {}).get("composition_top_n", 12)
+    log:
+        "logs/plot_metagenome_community.log"
+    shell:
+        r"""
+        mkdir -p plots/metagenome logs
+        Rscript --vanilla {params.script:q} community \
+            {input.counts:q} {input.metadata:q} {input.clr:q} \
+            {output.composition:q} {output.pca:q} {output.distances:q} \
+            {output.coordinates:q} {output.audit:q} {params.top_n} {output.pca_selected:q} \
+            > {log:q} 2>&1
+        """
+
+
+rule metagenome_differential_plots:
+    input:
+        counts="analysis/counts.selected.tsv",
+        metadata="analysis/metadata.selected.tsv",
+        results="DGE/metagenome/edger.toptable_clean.ALL_contrast.mark_seqc.exp_in_condition.header_added.gz",
+        clr="analysis/abundances.cleaned.clr_all.tsv"
+    output:
+        volcano="plots/metagenome/volcano_resistant_vs_control.pdf",
+        ma="plots/metagenome/abundance_vs_logFC.pdf",
+        histogram="plots/metagenome/nominal_pvalue_histogram.pdf",
+        heatmap="plots/metagenome/top_taxa_clr_heatmap.pdf",
+        candidates="plots/metagenome/top_candidate_sample_abundances.pdf",
+        summary="plots/metagenome/top_candidate_taxa.tsv"
+    params:
+        script="../../local/src/plot_metagenome.R",
+        top_n=config.get("PLOT_METAGENOME", {}).get("candidate_top_n", 12),
+        contrast=config["CONTRAST"]
+    log:
+        "logs/plot_metagenome_differential.log"
+    shell:
+        r"""
+        mkdir -p plots/metagenome logs
+        Rscript --vanilla {params.script:q} differential \
+            {input.counts:q} {input.metadata:q} {input.results:q} {input.clr:q} \
+            {output.volcano:q} {output.ma:q} {output.candidates:q} \
+            {output.summary:q} {params.top_n} {params.contrast:q} \
+            {output.histogram:q} {output.heatmap:q} \
+            > {log:q} 2>&1
+        """
+
+
+rule metagenome_target_surveillance_plots:
+    input:
+        counts="analysis/counts.selected.tsv",
+        metadata="analysis/metadata.selected.tsv",
+        matches="qc/target_taxon_matches.tsv",
+        resolution="qc/target_taxon_resolution.tsv"
+    output:
+        heatmap="plots/metagenome/target_detection_heatmap.pdf",
+        by_sample="plots/metagenome/target_detection_by_sample.tsv",
+        summary="plots/metagenome/target_detection_summary.tsv"
+    params:
+        script="../../local/src/plot_metagenome.R"
+    log:
+        "logs/plot_metagenome_targets.log"
+    shell:
+        r"""
+        mkdir -p plots/metagenome logs
+        Rscript --vanilla {params.script:q} targets \
+            {input.counts:q} {input.metadata:q} {input.matches:q} \
+            {input.resolution:q} {output.heatmap:q} {output.by_sample:q} \
+            {output.summary:q} \
+            > {log:q} 2>&1
+        """

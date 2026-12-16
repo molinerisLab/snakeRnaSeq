@@ -302,6 +302,10 @@ METAGENOMICS:
     - KIS02
     - KIS03
 
+PLOT_METAGENOME:
+  composition_top_n: 12
+  candidate_top_n: 12
+  
 
 # ========================
 # FEATURE FILTERING

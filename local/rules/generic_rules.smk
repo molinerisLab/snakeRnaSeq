@@ -64,6 +64,7 @@ rule get_bai:
         "Results/pass2/{file}.bam"
     output: 
         "Results/pass2/{file}.bam.bai"
+    conda: "samtools_index_env.yaml"
     shell: 
         "samtools index {input}"
 

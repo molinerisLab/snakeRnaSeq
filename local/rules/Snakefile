@@ -74,13 +74,6 @@ ruleorder: featurecounts > split_bam_ribo
 ##############
 # Rules ALL  #
 ##############
-rule rename_fastq: 
-    output: 
-        expand("fastq/{sample}_R1.fastq.gz", sample=SAMPLES),
-    shell: 
-     """
-     ../../local/src/rename_fastq.py
-     """
 
 rule all_split: 
     input:

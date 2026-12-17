@@ -19,7 +19,7 @@ dependencies:
   - rseqc           # Used in rseqc.smk (infer_experiment.py, etc.)
 
   # Alignment tools
-  - star
+  - star=2.7.11b
   - samtools
   - sambamba
 

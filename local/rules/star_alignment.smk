@@ -239,7 +239,9 @@ rule star_second_pass:
     output:
         bam         = "Results/pass2/{sample}/Aligned.sortedByCoord.out.bam",
         gene_counts = "Results/pass2/{sample}/ReadsPerGene.out.tab"
-    threads: 3
+    threads: 36
+    resources:
+        mem_mb=240000
     conda: "transcript_env.yaml"
     params:
         multiscorerange = config["STAR"]["MULTIMAP_SCORE_RANGE"],
@@ -258,7 +260,7 @@ rule star_second_pass:
         mkdir -p {params.tmpdir}
         STAR \
             --runThreadN {threads} \
-            --genomeLoad LoadAndKeep \
+            --genomeLoad NoSharedMemory \
             --genomeDir {input.idx} \
             --readFilesIn {params.fq_join} \
             --readFilesCommand {params.read_cmd} \

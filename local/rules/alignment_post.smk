@@ -20,6 +20,7 @@ rule get_bai:
         "Results/pass2/{file}/Aligned.sortedByCoord.out.bam"
     output: 
         "Results/pass2/{file}/Aligned.sortedByCoord.out.bam.bai"
+    conda: "samtools_index_env.yaml"
     shell: 
         "samtools index {input}"
 

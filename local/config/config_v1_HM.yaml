@@ -54,7 +54,7 @@ STAR:
   ALIGN_INTRON_MAX: 1000000
   ALIGN_MATES_GAP_MAX: 1000000
   # Additional Parameters
-  sjdbOverhang: 149
+  sjdbOverhang: 100
   limitSjdbInsertNsj: 1000000
   SAVE_UNMAPPED: "BAM" # BAM | FASTQ 
 

@@ -20,6 +20,7 @@ dependencies:
 
   # Alignment tools
   - star=2.7.11b          # Same version as STAR: VERSION in the configs
+  - bwa-mem2=2.3          # Same version as local/env/SnakeRNAseq.yaml
   - samtools
   - sambamba
 

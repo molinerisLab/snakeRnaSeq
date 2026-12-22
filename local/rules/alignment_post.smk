@@ -247,9 +247,7 @@ rule clean_bam_downstream:
 
 def _aligned_bam_source(wildcards):
     if config["aligner"] == "bwa":
-        # align_pe_bwa and align_se_bwa write to different folders.
-        folder = "aligned_bwa_T30" if config["LAYOUT"] == "PAIRED" else "aligned_bwa"
-        return f"{folder}/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
+        return f"aligned_bwa/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
     return _bam_sources[_star_mode](wildcards)
 
 #:

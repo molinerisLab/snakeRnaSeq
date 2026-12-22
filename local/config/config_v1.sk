@@ -69,6 +69,8 @@ STAR_GENOME_DIR = (
 )
 
 FEATURECOUNTS_PARAM = config["FEATURECOUNTS_PARAM"] + " -s" + config["STRANDED"]
+if config["LAYOUT"] == "PAIRED":
+    FEATURECOUNTS_PARAM += " -p --countReadPairs"   # count pairs; featureCounts refuses paired reads without -p
 LCPM_PRIOR_COUNT = 0.25 
 LTPM_PRIOR_COUNT = 0.0001
 

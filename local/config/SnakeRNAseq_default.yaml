@@ -165,8 +165,8 @@ FASTP:
 
 FEATURECOUNTS_PARAM: "-t exon -g gene_name"
 # default: count on exons, summarize on gene names; consider -g gene_id
-# strandedness and paired-end handled in config.smk
-# -O allowMultiOverlap ; -g gene_name ; -s 2 ; -p -C ==> paired-end layout
+# strandedness (-s) and paired-end (-p --countReadPairs) are added in config_v1.sk
+# -O allowMultiOverlap ; -g gene_name
 
 
 # ============================================================================

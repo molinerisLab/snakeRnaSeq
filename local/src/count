@@ -1,3 +1,4 @@
 #!/bin/bash
+set -o pipefail   # fail, instead of printing 0, when the input or bsort fails
 if [ -z "$CORES" ]; then CORES=6; fi;
 bsort -S3% --parallel $CORES | uniq | wc -l

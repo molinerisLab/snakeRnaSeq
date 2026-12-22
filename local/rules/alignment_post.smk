@@ -177,16 +177,17 @@ rule tmm:
     input:
         "{file}.gz"
     output: 
-        "{file}.tmm.gz"
+        matrix="{file}.tmm.gz",
+        factors="{file}.tmm.gz.factors"
     shell: """
-        r -e 'library(edgeR);\
+        Rscript -e 'library(edgeR);\
             x <- read.table("{input}", header=T,check.names=FALSE,row.names=1);\
             y <- DGEList(counts=x);\
             y <- calcNormFactors(y,method="TMM");\
-            write.table(y$samples,"{output}.factors", sep="\t", quote=F, col.names=NA, row.names=T);\
-            write.table(cpm(y, normalized.lib.sizes=TRUE), "{output}.tmp", sep="\t", quote=F, col.names=NA, row.names = T)';
-        (echo -n "Geneid"; cat {output}.tmp) | gzip > {output}
-        rm {output}.tmp
+            write.table(y$samples,"{output.factors}", sep="\t", quote=F, col.names=NA, row.names=T);\
+            write.table(cpm(y, normalized.lib.sizes=TRUE), "{output.matrix}.tmp", sep="\t", quote=F, col.names=NA, row.names = T)';
+        (echo -n "Geneid"; cat {output.matrix}.tmp) | gzip > {output.matrix}
+        rm {output.matrix}.tmp
     """
 
 rule ltmm:

@@ -1,248 +1,8 @@
+#: @module: Steps after the alignment: links the BAM of the configured aligner to aligned/, converts
+#: and indexes BAM files, makes coverage tracks, and normalises count matrices with TMM.
 
 # =============================================================================
-# 1. BAM/CRAM/SAM MANIPULATION
-# =============================================================================
-
-rule bam2cram:
-    """Convert BAM to CRAM using a reference genome for better compression."""
-    input: 
-        "{file}.bam"
-    output: 
-        "{file}.cram"
-    params:
-        threads = config["CORES"],
-        genome = GENCODE_GENOME_FASTA
-    shell: 
-        "samtools view -@ {params.threads} -T {params.genome} -C -o {output} {input}"
-
-rule all_bai:
-    input: 
-        expand("Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.H.unique.bam.bai", sample=SAMPLES)
-
-rule get_bai:
-    """Index a BAM file to create a .bai file (STAR output folders and the aligned/ links)."""
-    input: 
-        "{file}.bam"
-    output: 
-        "{file}.bam.bai"
-    wildcard_constraints:
-        file=r".*Results/pass2.*|.*star_2pass.*|Results/star/.+|aligned/[^/]+"
-    shell: 
-        "samtools index {input}"
-
-rule get_bam_id:
-    """Extract unique read IDs from a BAM file."""
-    input: 
-        "{file}.bam"
-    output: 
-        "{file}.bam.id"
-    shell: 
-        "samtools view {input} | cut -f 1 | bsort -S8% | uniq > {output}"
-
-rule bam2bed:
-    """Convert BAM alignments to BED format using bedtools."""
-    input: 
-        "{file}.bam"
-    output: 
-        "{file}.bed"
-    shell: 
-        "bedtools bamtobed -splitD < {input} | bsort -k1,1V -k2,2n > {output}"
-
-rule bam_unique:
-    input:
-        bam="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.bam",
-    output:
-        unique_bam="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.unique.bam",
-    shell:
-        """
-        samtools view -h {input.bam} \
-        | awk '$1 ~ /^@/ || $0 ~ /NH:i:1/' \
-        | samtools view -b -o {output.unique_bam}
-        samtools index {output.unique_bam}
-        """
-
-# =============================================================================
-# 2. BIGWIG AND BEDGRAPH (VISUALIZATION)
-# =============================================================================
-
-if not 'BIGWIG_BIN_SIZE' in globals():
-    BIGWIG_BIN_SIZE = 5
-
-rule get_bw:
-    """Generate a BigWig track from a BAM file."""
-    input: 
-        bam = "{file}.bam",
-        bai = "{file}.bam.bai"
-    output: 
-        "{file}.bw"
-    params:
-        threads = config["CORES"],
-        bin_size = "BIGWIG_BIN_SIZE"
-    shell: 
-        "bamCoverage --binSize={params.bin_size} -b {input.bam} -o {output} --numberOfProcessors={params.threads}"
-
-rule get_norm_bw:
-    """Generate a CPM-normalized BigWig track."""
-    input: 
-        bam = "{file}.bam",
-        bai = "{file}.bam.bai"
-    output: 
-        "{file}.norm.bw"
-    params:
-        threads = config["CORES"],
-        bin_size = BIGWIG_BIN_SIZE
-    shell: 
-        "bamCoverage --binSize={params.bin_size}  --normalizeUsing=CPM -b {input.bam} -o {output} --numberOfProcessors={params.threads}"
-
-rule get_bw_binsize:
-    """Generate a BigWig track with variable bin size."""
-    input: 
-        bam = "{file}.bam",
-        bai = "{file}.bam.bai"
-    output: 
-        "{file}.{bin_size}.bw"
-    params:
-        threads = config["CORES"],
-        bin_size = BIGWIG_BIN_SIZE
-    shell: 
-        "bamCoverage --binSize={params.bin_size} -b {input.bam} -o {output} --numberOfProcessors={params.threads}"
-
-rule get_norm_bw_binsize:
-    """Generate a CPM-normalized BigWig track with variable bin size."""
-    input: 
-        bam = "{file}.bam",
-        bai = "{file}.bam.bai"
-    output: 
-        "{file}.{bin_size}.norm.bw"
-    params:
-        threads = config["CORES"],
-        bin_size = "BIGWIG_BIN_SIZE"
-    shell: 
-        "bamCoverage --binSize={params.bin_size}  --normalizeUsing=CPM -b {input.bam} -o {output} --numberOfProcessors={params.threads}"
-
-rule get_bedgraph_ranges:
-    """Extract start-end ranges from a bedGraph file."""
-    input: 
-        "{file}.bedGraph"
-    output: 
-        "{file}.bedGraph.ranges"
-    shell: 
-        "bawk '{{print $1,$2; print $1,$3}}' {input} | stat_base -o -g -b | bawk {{print $1,0,$2}}' > {output}"
-
-if not "GFF3_MIN_WINDOW_READS" in globals():
-    GFF3_MIN_WINDOW_READS = 0
-
-rule get_gff3:
-    """Convert bedGraph to GFF3 format, filtering by min window reads."""
-    input: 
-        bedGraph = "{file}.bedGraph",
-        ranges = "{file}.bedGraph.ranges"
-    output: 
-        "{file}.bedGraph.gff3"
-    params:
-        min_window_reads = GFF3_MIN_WINDOW_READS
-    shell: 
-        """
-        bawk '$4 > {params.min_window_reads}' {input.bedGraph} \
-        | repeat_group_pipe '\
-            grep -w $1 {input.ranges} | append_each_row -B "##sequence-region";\
-               grep -w $1 {input.ranges} | bawk '\''{{print $1,".","chromosome",$2,$3,$4,".","+-",".","."}}'\'';\
-               bawk '\''{{print $1,".","reads",$2,$3,$4,".","+-",".","."}}'\''\
-        ' 1 > {output}
-        """
-
-if not "BEDGRAPH_FILTER" in globals():
-    BEDGRAPH_FILTER = 100
-
-rule get_filtered_bed:
-    """Filter bedGraph entries and merge adjacent regions."""
-    input: 
-        "{file}.bedGraph"
-    output: 
-        "{file}.bedGraph.{BEDGRAPH_FILTER}.merged.bed"
-    params:
-        bedgraph_filter = BEDGRAPH_FILTER
-    shell:
-        """
-        "bawk '$4 > {params.bedgraph_filter} {input} | union -s --allow-duplicates | bawk '{{print $1";"$2";"$3, $4}}' \
-        | expandsets 2 | stat_base -o -g -b | tr ";" "\t" > {output}
-        """
-
-# =============================================================================
-# 3. NORMALIZATION AND R-BASED SCRIPTS (EDGER)
-# =============================================================================
-
-rule tmm:
-    """Calculate TMM normalization factors and CPM counts using edgeR."""
-    input:
-        "{file}.gz"
-    output: 
-        matrix="{file}.tmm.gz",
-        factors="{file}.tmm.gz.factors"
-    shell: """
-        Rscript -e 'library(edgeR);\
-            x <- read.table("{input}", header=T,check.names=FALSE,row.names=1);\
-            y <- DGEList(counts=x);\
-            y <- calcNormFactors(y,method="TMM");\
-            write.table(y$samples,"{output.factors}", sep="\t", quote=F, col.names=NA, row.names=T);\
-            write.table(cpm(y, normalized.lib.sizes=TRUE), "{output.matrix}.tmp", sep="\t", quote=F, col.names=NA, row.names = T)';
-        (echo -n "Geneid"; cat {output.matrix}.tmp) | gzip > {output.matrix}
-        rm {output.matrix}.tmp
-    """
-
-rule ltmm:
-    """Calculate TMM normalization factors and Log2-CPM counts using edgeR."""
-    input: 
-        "{file}.gz"
-    output: 
-        "{file}.ltmm.gz"
-    shell: """
-        Rscript -e 'library(edgeR);\
-            x <- read.table("{input}", header=T,check.names=FALSE,row.names=1);\
-            y <- DGEList(counts=x);\
-            y <- calcNormFactors(y,method="TMM");\
-            write.table(y$samples,"{output}.factors", sep="\t", quote=F, col.names=NA, row.names=T);\
-            write.table(cpm(y, normalized.lib.sizes=TRUE, log=TRUE), "{output}.tmp", sep="\t", quote=F, col.names=NA, row.names = T)'
-        (echo -n "Geneid"; cat {output}.tmp) | gzip > {output}
-        rm {output}.tmp
-    """
-
-# =============================================================================
-# 4. DOWNSTREAM CLEANUP
-# =============================================================================
-
-
-
-rule clean_bam_downstream:
-    shell:
-        """
-        if [[ $(ls star/*.srt.mapq.*bam) ]]; then
-            echo ""
-            echo "clean downstream processed bam"
-            echo ""
-            for i in $(ls bam/*.srt.mapq.*bam); do
-                echo rm $i
-                rm $i
-            done
-        else
-            echo "no downstream processed bam files found"
-        fi
-
-        if [[ $(ls bam/*.srt.mapq.*bam.bai) ]]; then
-            echo ""
-            echo "clean downstream processed bai"
-            echo ""
-            for i in $(ls bam/*.srt.mapq.*bam.bai); do
-                echo rm $i
-                rm $i
-            done
-        else
-            echo "no downstream processed bai files found"
-        fi
-    """
-
-# =============================================================================
-# 5. ACTIVE ALIGNMENT
+# 1. ACTIVE ALIGNMENT
 # =============================================================================
 
 def _aligned_bam_source(wildcards):
@@ -272,20 +32,283 @@ rule link_aligned_bam:
     shell:
         "ln -sfn {params.target:q} {output.bam:q}"
 
-rule bam_to_cram: 
+#:
+#: @summary: Index the BAM of the configured aligner for every sample
+#: @tags: alignment, target
+#:
+rule all_bai:
     input:
-        "Results/pass2/{sample}/Aligned.sortedByCoord.out.bam", 
-    output:
-        "Results/cram/{sample}/Aligned.sortedByCoord.out.cram"
-    params:
-        threads = config["CORES"].get("samtools", 4),
-        genome = GENCODE_GENOME_FASTA
-    shell:
-        """
-        mkdir -p Results/cram/{wildcards.sample} &&
-        samtools view -@ {params.threads} -T {params.genome} -C -o {output} {input}
-        """
+        #: Index of each BAM; BAI.
+        bai=expand("aligned/{sample}.bam.bai", sample=SAMPLES)
 
+# =============================================================================
+# 2. BAM/CRAM/BED MANIPULATION
+# =============================================================================
+
+ruleorder: bam_unique > get_bai
+
+#:
+#: @summary: Index a BAM file sorted by coordinate
+#: @tags: alignment
+#: Works for the links in aligned/ and in the output folders of STAR and BWA.
+#:
+rule get_bai:
+    input:
+        #: Alignments sorted by coordinate.
+        bam="{file}.bam"
+    output:
+        #: Index of the BAM file; BAI.
+        bai="{file}.bam.bai"
+    wildcard_constraints:
+        file=r".*Results/pass2.*|.*star_2pass.*|Results/star/.+|aligned_bwa(_CHM13)?/.+|aligned/[^/]+"
+    shell:
+        "samtools index {input.bam} {output.bai}"
+
+#:
+#: @summary: Convert a BAM file to CRAM, which takes less space
+#: @tags: alignment, conversion
+#: Assumes that the reads were aligned to the GENCODE genome set in the config. Reading the CRAM file
+#: needs the same genome.
+#:
+rule bam2cram:
+    input:
+        #: Alignments of one sample.
+        bam="{file}.bam"
+    output:
+        #: The same alignments; CRAM.
+        cram="{file}.cram"
+    params:
+        genome=GENCODE_GENOME_FASTA
+    threads:
+        config["CORES"].get("samtools", 4)
+    shell:
+        "samtools view -@ {threads} -T {params.genome} -C -o {output.cram} {input.bam}"
+
+#:
+#: @summary: Convert to CRAM the BAM of the configured aligner of one sample
+#: @tags: alignment, conversion
+#: Assumes that the reads were aligned to the GENCODE genome set in the config. Reading the CRAM file
+#: needs the same genome.
+#:
+rule bam_to_cram:
+    input:
+        #: Alignments of the configured aligner and STAR_MODE.
+        bam="aligned/{sample}.bam"
+    output:
+        #: The same alignments; CRAM.
+        cram="Results/cram/{sample}/Aligned.sortedByCoord.out.cram"
+    params:
+        genome=GENCODE_GENOME_FASTA
+    threads:
+        config["CORES"].get("samtools", 4)
+    shell:
+        "samtools view -@ {threads} -T {params.genome} -C -o {output.cram} {input.bam}"
+
+#:
+#: @summary: Convert to CRAM the BAM of the configured aligner for every sample
+#: @tags: alignment, conversion, target
+#:
 rule all_cram:
     input:
-        expand("Results/cram/{sample}/Aligned.sortedByCoord.out.cram", sample=SAMPLES)
+        #: Alignments of each sample; CRAM.
+        cram=expand("Results/cram/{sample}/Aligned.sortedByCoord.out.cram", sample=SAMPLES)
+
+#:
+#: @summary: List the names of the reads in a BAM file
+#: @tags: alignment
+#: Unmapped reads are listed too.
+#:
+rule get_bam_id:
+    input:
+        #: Alignments, in any order.
+        bam="{file}.bam"
+    output:
+        #: Read names, sorted, each listed once; one per line, no header.
+        ids="{file}.bam.id"
+    shell:
+        "samtools view {input.bam} | cut -f 1 | bsort -S8% | uniq > {output.ids}"
+
+#:
+#: @summary: Convert the alignments of a BAM file to genomic intervals
+#: @tags: alignment, conversion
+#: An alignment with introns or deletions gives one interval for each aligned block.
+#:
+rule bam2bed:
+    input:
+        #: Alignments, in any order.
+        bam="{file}.bam"
+    output:
+        #: Aligned blocks sorted by position; BED, no header. Unmapped reads are left out.
+        #: Columns: chrom, start, end, read, mapping_quality, strand
+        bed="{file}.bed"
+    shell:
+        "bedtools bamtobed -splitD < {input.bam} | bsort -k1,1V -k2,2n > {output.bed}"
+
+#:
+#: @summary: Keep only the reads of one sample that align to a single position
+#: @tags: alignment, isoforms
+#: Uses the NH tag that STAR writes. Reads the alignments of the two-pass mode outside the rRNA genes.
+#:
+rule bam_unique:
+    input:
+        #: Alignments outside the rRNA genes, sorted by coordinate.
+        bam="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.bam",
+    output:
+        #: Alignments of the reads with one position (NH = 1), used by PsiCLASS; BAM.
+        unique_bam="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.unique.bam",
+        #: Index of the BAM file; BAI.
+        bai="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.unique.bam.bai",
+    shell:
+        """
+        samtools view -b -e '[NH]==1' -o {output.unique_bam} {input.bam}
+        samtools index {output.unique_bam} {output.bai}
+        """
+
+# =============================================================================
+# 3. BIGWIG TRACKS (VISUALIZATION)
+# =============================================================================
+
+BIGWIG_BIN_SIZE = config.get("BIGWIG_BIN_SIZE", 50)
+
+#:
+#: @summary: Make the coverage track of a BAM file
+#: @tags: visualization
+#: Each bin holds the number of alignments that overlap it, not normalised. BIGWIG_BIN_SIZE sets the
+#: size of the bins, in bases.
+#:
+rule get_bw:
+    input:
+        #: Alignments sorted by coordinate.
+        bam="{file}.bam",
+        #: Index of the alignments.
+        bai="{file}.bam.bai"
+    output:
+        #: Coverage along the genome; bigWig.
+        bw="{file}.bw"
+    params:
+        bin_size=BIGWIG_BIN_SIZE
+    threads:
+        config["CORES"].get("deeptools", 4)
+    shell:
+        "bamCoverage --binSize={params.bin_size} -b {input.bam} -o {output.bw} --numberOfProcessors={threads}"
+
+#:
+#: @summary: Make the coverage track of a BAM file, normalised to compare samples
+#: @tags: visualization, normalization
+#: Each bin holds the alignments that overlap it per million mapped alignments (CPM). BIGWIG_BIN_SIZE
+#: sets the size of the bins, in bases.
+#:
+rule get_norm_bw:
+    input:
+        #: Alignments sorted by coordinate.
+        bam="{file}.bam",
+        #: Index of the alignments.
+        bai="{file}.bam.bai"
+    output:
+        #: Normalised coverage along the genome; bigWig.
+        bw="{file}.norm.bw"
+    params:
+        bin_size=BIGWIG_BIN_SIZE
+    threads:
+        config["CORES"].get("deeptools", 4)
+    shell:
+        "bamCoverage --binSize={params.bin_size} --normalizeUsing=CPM -b {input.bam} -o {output.bw} --numberOfProcessors={threads}"
+
+#:
+#: @summary: Make the coverage track of a BAM file with the bin size given in the file name
+#: @tags: visualization
+#: Each bin holds the number of alignments that overlap it, not normalised.
+#:
+rule get_bw_binsize:
+    input:
+        #: Alignments sorted by coordinate.
+        bam="{file}.bam",
+        #: Index of the alignments.
+        bai="{file}.bam.bai"
+    output:
+        #: Coverage along the genome; bigWig.
+        bw="{file}.{bin_size}.bw"
+    wildcard_constraints:
+        bin_size=r"\d+"
+    threads:
+        config["CORES"].get("deeptools", 4)
+    shell:
+        "bamCoverage --binSize={wildcards.bin_size} -b {input.bam} -o {output.bw} --numberOfProcessors={threads}"
+
+#:
+#: @summary: Make the normalised coverage track of a BAM file with the bin size given in the file name
+#: @tags: visualization, normalization
+#: Each bin holds the alignments that overlap it per million mapped alignments (CPM).
+#:
+rule get_norm_bw_binsize:
+    input:
+        #: Alignments sorted by coordinate.
+        bam="{file}.bam",
+        #: Index of the alignments.
+        bai="{file}.bam.bai"
+    output:
+        #: Normalised coverage along the genome; bigWig.
+        bw="{file}.{bin_size}.norm.bw"
+    wildcard_constraints:
+        bin_size=r"\d+"
+    threads:
+        config["CORES"].get("deeptools", 4)
+    shell:
+        "bamCoverage --binSize={wildcards.bin_size} --normalizeUsing=CPM -b {input.bam} -o {output.bw} --numberOfProcessors={threads}"
+
+# =============================================================================
+# 4. NORMALIZATION (EDGER)
+# =============================================================================
+
+#:
+#: @summary: Normalise a count matrix with TMM
+#: @tags: normalization
+#: Assumes that most genes do not change between samples.
+#:
+rule tmm:
+    input:
+        #: Raw counts, genes by samples; tab-separated, with header.
+        counts="{file}.gz"
+    output:
+        #: Counts per million of the TMM-corrected library size, genes by samples; tab-separated, with header.
+        matrix="{file}.tmm.gz",
+        #: TMM factor of each sample; tab-separated, with header.
+        #: Columns: sample, group, lib.size, norm.factors
+        factors="{file}.tmm.gz.factors"
+    shell: """
+        Rscript -e 'library(edgeR);\
+            x <- read.table("{input.counts}", header=T,check.names=FALSE,row.names=1);\
+            y <- DGEList(counts=x);\
+            y <- calcNormFactors(y,method="TMM");\
+            write.table(y$samples,"{output.factors}", sep="\t", quote=F, col.names=NA, row.names=T);\
+            write.table(cpm(y, normalized.lib.sizes=TRUE), "{output.matrix}.tmp", sep="\t", quote=F, col.names=NA, row.names = T)';
+        (echo -n "Geneid"; cat {output.matrix}.tmp) | gzip > {output.matrix}
+        rm {output.matrix}.tmp
+    """
+
+#:
+#: @summary: Normalise a count matrix with TMM, on a log2 scale
+#: @tags: normalization
+#: Assumes that most genes do not change between samples. The matrix read by the heatmaps is made here.
+#:
+rule ltmm:
+    input:
+        #: Raw counts, genes by samples; tab-separated, with header.
+        counts="{file}.gz"
+    output:
+        #: Log2 of the counts per million of the TMM-corrected library size, genes by samples; tab-separated,
+        #: with header.
+        matrix="{file}.ltmm.gz",
+        #: TMM factor of each sample; tab-separated, with header.
+        #: Columns: sample, group, lib.size, norm.factors
+        factors="{file}.ltmm.gz.factors"
+    shell: """
+        Rscript -e 'library(edgeR);\
+            x <- read.table("{input.counts}", header=T,check.names=FALSE,row.names=1);\
+            y <- DGEList(counts=x);\
+            y <- calcNormFactors(y,method="TMM");\
+            write.table(y$samples,"{output.factors}", sep="\t", quote=F, col.names=NA, row.names=T);\
+            write.table(cpm(y, normalized.lib.sizes=TRUE, log=TRUE), "{output.matrix}.tmp", sep="\t", quote=F, col.names=NA, row.names = T)'
+        (echo -n "Geneid"; cat {output.matrix}.tmp) | gzip > {output.matrix}
+        rm {output.matrix}.tmp
+    """

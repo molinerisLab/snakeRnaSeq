@@ -57,6 +57,7 @@ CORES:
   kraken2: 12
   bwa: 12
   samtools: 4
+  deeptools: 4
   featurecounts: 6
 
 
@@ -205,9 +206,7 @@ HEATMAP:
 # 9. VISUALIZATION
 # ============================================================================
 
-GFF3_MIN_WINDOW_READS: "100"
-BIGWIG_BIN_SIZE: "50"
-BEDGRAPH_FILTER: "100"
+BIGWIG_BIN_SIZE: 50   # bases; the .<number>.bw tracks take it from the file name
 
 
 # ============================================================================

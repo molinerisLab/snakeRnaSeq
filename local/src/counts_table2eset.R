@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 suppressMessages(library("optparse"))
 suppressMessages(library("limma"))
-suppressMessages(library("GEOquery"))
+suppressMessages(library("Biobase"))
 
 option_list=list(
   make_option(c("-m", "--medip"), action="store_true", default=FALSE, help="If count_table comes from our Medip pipeline or the counts_table contains the first three columns as chr, start, end [default \"%default\"]"),

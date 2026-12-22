@@ -61,6 +61,10 @@ include: "../../local/rules/pathseq.smk"
 #   Ruleorder   #
 ###############
 
+# The tables of filter_genes also match the general normalisation rules on {file}.gz.
+ruleorder: filter_genes > ltmm
+ruleorder: filter_genes > tmm
+
 if config["LAYOUT"] == "SINGLE":
 
     ruleorder: fastp_se > fastp_pe
@@ -256,6 +260,27 @@ rule all_kaiju_report:
         
 
 """
+.META: *.toptable_clean.ALL_contrast.*mark_seqc.*gz
+	1	contrast
+	2	GeneID
+	3	logFC
+	4	Pvalue
+	5	Pvalue_adj
+	6	significance
+
+.META: *.toptable_clean.ALL_contrast.*gz
+	1	contrast
+	2	GeneID
+	3	logFC
+	4	Pvalue
+	5	Pvalue_adj
+
+.META: *.toptable_clean*.gz
+	1	GeneID
+	2	logFC
+	3	Pvalue
+	4	Pvalue_adj
+
 .META: GEP.count.*.metadata.exp_genes_condition.gz
 	1	condition
 	2	gene

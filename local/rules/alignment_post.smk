@@ -263,7 +263,7 @@ rule get_norm_bw_binsize:
 #:
 #: @summary: Normalise a count matrix with TMM
 #: @tags: normalization
-#: Assumes that most genes do not change between samples.
+#: Assumes that most genes do not change between samples. The matrix read by the heatmaps is made here.
 #:
 rule tmm:
     input:
@@ -289,7 +289,7 @@ rule tmm:
 #:
 #: @summary: Normalise a count matrix with TMM, on a log2 scale
 #: @tags: normalization
-#: Assumes that most genes do not change between samples. The matrix read by the heatmaps is made here.
+#: Assumes that most genes do not change between samples.
 #:
 rule ltmm:
     input:

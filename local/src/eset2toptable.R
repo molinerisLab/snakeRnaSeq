@@ -1,8 +1,7 @@
 #!/usr/bin/env Rscript
 #options(error = function() traceback(2))
 suppressMessages(library("optparse"))
-suppressMessages(library("GenomeInfoDb"))
-#suppressMessages(library("GEOquery"))#required by pData
+suppressMessages(library("Biobase"))
 suppressMessages(library("limma"))
 suppressMessages(library("edgeR"))
 suppressMessages(library("statmod"))
@@ -135,7 +134,6 @@ print(design)
 print(contrasts.args)
 ###########
 
-write(contrasts.args)
 contrasts = makeContrasts(contrasts=contrasts.args, levels=design)
 
 if (exists("nfactors")){
@@ -206,7 +204,7 @@ if (opt$tool=="limma"){
 } else if(opt$tool=="deseq2"){
 	# Build the dds object for deseq2 analysis
 	# The formula to the dds object has to be changed to include the intercept, otherwise the betaPrior cannot be TRUE.
-	formula.t = gsub(formula.t,pattern="~0\\+",replacement="~",fixed=F,perl=T)
+	formula.t = gsub(formula.t,pattern="~\\s*0\\s*\\+",replacement="~",fixed=F,perl=T)
 	formula <- as.formula(formula.t)
 	dds=DESeqDataSetFromMatrix(countData=as.matrix(exprs(eset)),colData=pData(eset),design=formula)
 	deseq=DESeq(object = dds,test = "Wald", betaPrior = TRUE, minReplicatesForReplace = Inf,parallel = T)
@@ -219,10 +217,11 @@ if (opt$tool=="limma"){
 	stop(paste("Invalid value for option -t (",opt$tool,")"))
 }
 			
+# Before sink(): stdout must hold only the RData.
+print(opt$tool)
 sink()
 # This line is removed. Rather, I will save an object with all the objects needed to produce either the toptable.txt (with the write.fit line below) or the other objects needed to produce quality plots and other
 #write.fit(fit, results, "", digits=5, adjust="BH", method="separate", F.adjust="BH", sep="\t")
-print(opt$tool)
 
 if(!opt$microarray){
   if(opt$tool=="limma"){

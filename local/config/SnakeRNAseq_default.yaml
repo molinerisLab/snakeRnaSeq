@@ -176,27 +176,26 @@ FEATURECOUNTS_PARAM: "-t exon -g gene_name"
 
 DGE:
   DGE_TOOL: "edger"
-  LIMMA_CONTRASTS:            # e.g.  contrast_name: "contrast"
+  LIMMA_CONTRASTS:            # one per line, name: "contrast", with the levels of the design, e.g.
                              #       KO_vs_WT: "(KO.ND+KO.HFD)-(WT.ND+WT.HFD)"
   LIMMA_DESIGN_FORMULA: "~0+condition"
-  LIMMA_FACTORS: ""
+  LIMMA_FACTORS: ""          # limma only: two metadata columns to combine, used instead of the formula,
+                             #       e.g. '-f "genotype treatment"'
   MIN_NUM_OF_EXPRESSED_SAMPLE: 10
   EXPRESSED_GENES_MIN_CPM: 1
   DGE_CONDITION: "condition"
-  LIMMA_CONTRASTS_NAMES: []
 
 MARK_SEQC:
   LOGFC: 1
   PVALUE: 1
   PVALUE_ADJ: 0.05
 
-VENN_CONTRASTS:
-  # e.g. TODO better documentation
-  # - untreated
-  # - vem_4h
+VENN_CONTRASTS:                # names of LIMMA_CONTRASTS to compare, from 2 to 5; empty = all, e.g.
+  # - KO_vs_WT
+  # - HFD_vs_ND
 
 HEATMAP:
-  COLUMNS: "condition,sh,vem"    # columns of metadata.txt to add to the heatmap, comma-separated
+  COLUMNS: "condition"           # columns of metadata.txt to add to the heatmap, comma-separated
   N_TOP: "500"                   # number of top most-variant genes for the heatmap
   COLORS: "--pal_set Set3"       # empty = default colors, or a custom colorbrewer set (default Set1)
   CLUSTERS: "-r 3 -z 3"          # number of clusters for rows (-r) and columns (-z); empty = no clusters

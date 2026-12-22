@@ -32,7 +32,7 @@ option_list <- list(
   make_option(c("-s", "--scale_row"), action="store_true", default=FALSE, help="Whether to scale the data in order to get the same sum on each row. If it is used together with the transpose option, scaling is performed on columns. [default \"%default\"] "),
   make_option(c("-t","--transpose"), action="store_true", default=FALSE, help="Whether to transpose the data in order to plot different samples on different rows insead of columns. [default \"%default\"] "),
   make_option(c("-p","--pal_colors"), action="store_true", default=FALSE, help="Use more distinct colors in annotation palette. [default \"%default\"] "),
-  make_option(c("--pal_set"), action="store", default="Set1", help="Specify a custom colorbrewer set. [default \"%default\"] "),
+  make_option(c("--pal_set"), action="store", type="character", default=NA, help="Specify a custom colorbrewer set; implies -p. [default with -p: Set1] "),
   make_option(c("-d","--distance"), action="store", default="euclidean", help="Distance to use to compute dendrogram and clustering, possible values are: correlation, euclidean, maximum, manhattan, canberra, binary, minkowski, spearman. [default \"%default\"]"),
   make_option(c("-m","--clustering_method"), action="store", default="complete", help="Method to use to perform clustering, possible values are: ward.D, ward.D2, single, complete, average (= UPGMA), mcquitty (= WPGMA), median (= WPGMC) or centroid (= UPGMC). [default \"%default\"]"),
   make_option(c("-n","--show_rownames"), action="store_true", default=FALSE, help="Show row names. [default \"%default\"]"),
@@ -102,14 +102,17 @@ if(!is.na(opt$ntop)){
 	matrix <- matrix[select,]
 }
 
+if (is.na(opt$pal_set)) {opt$pal_set="Set1"} else {opt$pal_colors=TRUE}
+
 annotation=NA
+annotation_colors=NA
 if(!is.na(input_info)){
 	info = read.delim(input_info, header=TRUE)
 	# Sorting informations table
 	#info = info[match(info[,1], colnames(matrix)), ]
 
 	#sorting matrix columns according to samples names
-	matrix <- matrix[,as.vector(info$sample)]
+	matrix <- matrix[,as.character(info$sample)]
 
 	# Check sample names matching
 	if (sum(as.character(info[,1])%in%colnames(matrix))<dim(matrix)[2]) {
@@ -126,6 +129,9 @@ if(!is.na(input_info)){
 	  cov = strsplit(opt$covariate, split=",")
 	  n = nrow(as.data.frame(cov))
 	  cov = matrix(unlist(cov), ncol=n)
+	  if (!all(cov %in% colnames(info))) {
+	    stop(paste("Columns not found in", input_info, ":", paste(setdiff(cov, colnames(info)), collapse=", ")), call.=FALSE)
+	  }
 	  annotation = as.data.frame(info[,c(cov)])
 	}
 
@@ -135,8 +141,14 @@ if(!is.na(input_info)){
 	annotation_colors=list()
 	if (opt$pal_colors) {
 	  for(c in colnames(annotation)){
-	    annotation_colors[[c]]=brewer.pal(length(unique(annotation[,c])),opt$pal_set)
-	    names(annotation_colors[[c]])=unique(annotation[,c])
+	    # numeric columns keep the default gradient
+	    if (is.numeric(annotation[,c])) next
+	    values=unique(as.character(annotation[,c]))
+	    # brewer.pal gives from 3 colors to the size of the set
+	    set_size=brewer.pal.info[opt$pal_set,"maxcolors"]
+	    colors=brewer.pal(max(3,min(length(values),set_size)),opt$pal_set)
+	    if (length(values)>set_size) colors=colorRampPalette(colors)(length(values))
+	    annotation_colors[[c]]=setNames(colors[seq_along(values)],values)
 	  }
 	}
 }
@@ -199,7 +211,8 @@ p<-pheatmap::pheatmap(
 	main = main_title,
 	cutree_rows = opt$cutree_rows,
 	cutree_cols = opt$cutree_cols,
-	breaks=breaks
+	breaks=breaks,
+	silent=TRUE
 )
 
 if(!is.na(opt$cutree_rows)){
@@ -223,7 +236,8 @@ if(!is.na(opt$cutree_rows)){
         main = main_title,
         cutree_rows = opt$cutree_rows,
         cutree_cols = opt$cutree_cols,
-        breaks=breaks
+        breaks=breaks,
+        silent=TRUE
     )   
 }
 p

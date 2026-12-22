@@ -1,0 +1,17 @@
+name: isoforms
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  # Transcript annotations
+  - gffcompare=0.12.10
+  - gffread=0.12.9
+  # kallisto tables and differential transcript usage
+  - r-base=4.5
+  - r-optparse
+  - bioconductor-tximport
+  - bioconductor-rhdf5
+  - bioconductor-rtracklayer
+  - bioconductor-drimseq=1.38
+  - bioconductor-limma
+  - bioconductor-biocparallel

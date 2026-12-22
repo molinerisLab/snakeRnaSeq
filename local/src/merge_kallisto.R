@@ -10,7 +10,6 @@
 if ( suppressWarnings(suppressPackageStartupMessages(require("optparse"))) == FALSE ) { stop("[ERROR] Package 'optparse' required! Aborted.") }
 if ( suppressWarnings(suppressPackageStartupMessages(require("tximport"))) == FALSE ) { stop("[ERROR] Package 'tximport' required! Aborted.") }
 if ( suppressWarnings(suppressPackageStartupMessages(require("rhdf5"))) == FALSE ) { stop("[ERROR] Package 'rhdf5' required! Aborted.") }
-if ( suppressWarnings(suppressPackageStartupMessages(require("rtracklayer"))) == FALSE ) { stop("[ERROR] Package 'rtracklayer' required! Aborted.") }
 
 #######################
 ###  PARSE OPTIONS  ###
@@ -22,7 +21,7 @@ script <- sub("--file=", "", basename(commandArgs(trailingOnly=FALSE)[4]))
 # Build description message
 description <- "Merge kallisto tables.\n"
 version <- "Version: 1.0.0 (JUN-2020)"
-requirements <- "Requires: optparse, tximport, rhdf5, rtracklayer"
+requirements <- "Requires: optparse, tximport, rhdf5; rtracklayer with --anno"
 msg <- paste(description, version, requirements, sep="\n")
 
 # Define list of arguments
@@ -124,6 +123,12 @@ if (txout==FALSE & is.null(anno)){
 ###      MAIN      ###
 ######################
 
+# Write a table with the IDs in the first column
+write_table <- function(x, path, id = if (txout == TRUE) "target_id" else "gene_id") {
+  x <- cbind(setNames(data.frame(rownames(x)), id), x)
+  write.table(x, path, row.names=FALSE, col.names=TRUE, quote=FALSE, sep="\t")
+}
+
 # Write log
 if ( verb ) {cat("Reading input tables...\n", sep="")}
 
@@ -138,6 +143,7 @@ if ( verb ) {cat(files,sep="\n")}
 if (!is.null(anno)) {
   # Write log
   if ( verb ) cat("Generating table of transcript to gene IDs....\n", sep="")
+  if ( suppressWarnings(suppressPackageStartupMessages(require("rtracklayer"))) == FALSE ) { stop("[ERROR] Package 'rtracklayer' required! Aborted.") }
   # Generating two-column data.frame linking transcript id (column 1) to gene id (column 2).
   df <- readGFF(anno, tags=c("gene_id","transcript_id"))
   tx2gene <- unique(na.omit(df[,c("transcript_id","gene_id")]))
@@ -165,8 +171,8 @@ if (is.null(col)){
   out.myTable.counts <- file.path(out.dir, paste(paste(level,"counts",sep = "_"), "tsv" , sep="."))
   # Write log
   if ( verb ) cat("Writing tables...", out.myTable.counts, out.myTable.tpm, sep="\n")
-  write.table(myTable.tpm, out.myTable.tpm, row.names=TRUE, col.names=TRUE, quote=FALSE, sep="\t")
-  write.table(myTable.counts, out.myTable.counts, row.names=TRUE, col.names=TRUE, quote=FALSE, sep="\t")
+  write_table(myTable.tpm, out.myTable.tpm)
+  write_table(myTable.counts, out.myTable.counts)
 }else{
   # Write log
   if ( verb ) cat("Extracting",col,"...\n",sep=" ")
@@ -176,14 +182,14 @@ if (is.null(col)){
     out.myTable.tpm <- file.path(out.dir, paste(paste(level,col,sep = "_"), "tsv" , sep="."))
     # Write log
     if ( verb ) cat("Writing tables...", out.myTable.tpm, sep="\n")
-    write.table(myTable.tpm, out.myTable.tpm, row.names=TRUE, col.names=TRUE, quote=FALSE, sep="\t")
+    write_table(myTable.tpm, out.myTable.tpm)
   } 
   if (col == "counts") {
     myTable.counts <- txi.kallisto$counts
     out.myTable.counts <- file.path(out.dir, paste(paste(level,col,sep = "_"), "tsv" , sep="."))
     # Write log
     if ( verb ) cat("Writing tables...", out.myTable.counts, sep="\n")
-    write.table(myTable.counts, out.myTable.counts, row.names=TRUE, col.names=TRUE, quote=FALSE, sep="\t")
+    write_table(myTable.counts, out.myTable.counts)
   }
 }
 

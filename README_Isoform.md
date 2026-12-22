@@ -59,18 +59,18 @@ flowchart TD
 <br>
 
 ### 1. Host Alignment (`STAR`)
-`PsiCLASS` requires high-quality, stranded alignments to discover novel splice junctions. `STAR` is executed with the `--outSAMstrandField intronMotif` flag to ensure strand tags (`XS` tags) are explicitly included in the BAM files.
+`PsiCLASS` requires high-quality, stranded alignments to discover novel splice junctions. Set `STAR: OUT_SAM_STRAND_FIELD: "intronMotif"` to include the strand tags (`XS` tags) in the BAM files. With a stranded library `PsiCLASS` can also take the strand from the reads (`STRANDED`); without either, the rule stops.
 
 ### 2. Cohort Transcriptome Assembly (`PsiCLASS`)
 Unlike reference-based quantification, this pipeline uses `PsiCLASS` to build a cohort-specific transcriptome.
-* **Trusted Introns:** An external set of trusted introns (derived from GENCODE) is provided to stabilize the global splice graph and reduce the rate of sample-specific noise masquerading as "novel transcripts."
-* **Strandedness (`--stranded`):** Carefully set based on library prep (e.g., `rf` for TruSeq Stranded mRNA/Total RNA).
+* **Trusted Introns (`USE_TRUSTED_INTRONS`, off by default):** `PsiCLASS` uses only the introns of GENCODE. This removes noise, but also every new junction: only new combinations of known introns can be found.
+* **Strandedness (`--stranded`):** Taken from `STRANDED` (`"2"` gives `rf`, for TruSeq Stranded mRNA/Total RNA).
 * **Consensus Voting (`--vd`):** The pipeline runs in multi-sample mode. Across 100+ samples, the voting depth threshold is tightened (e.g., `--vd 2.0` or `3.0`) to aggressively suppress low-support fragments while retaining true recurring biology.
 * **Subexon Classifier (`-c`):** Tuned for precision (e.g., `0.05`), controlling which subexons are included in the splice graph.
 * **Intron Retention (`--sa`):** Adjusted to penalize spurious intron retention, which is a major source of noisy "novel isoforms."
 
 ### 3. Transcriptome Filtering
-A custom cohort transcriptome often contains lowly expressed, sample-specific transcript models that will statistically penalize downstream testing. Before quantification, the consensus GTF (`_vote.gtf`) is filtered to retain "novel" junction chains only if they are present in a minimum number of samples (e.g., ≥5-10).
+A custom cohort transcriptome often contains lowly expressed, sample-specific transcript models that will statistically penalize downstream testing. Before quantification, the consensus GTF (`_vote.gtf`) is filtered to retain "novel" transcripts only if they are present in a minimum number of samples (`PSICLASS: MIN_SAMPLES`, e.g., ≥5-10).
 
 ### 4. Quantification (`kallisto`)
 The refined cohort GTF is merged with the reference genome to produce a custom transcript FASTA. A new `kallisto` index is generated, and all samples are ultra-rapidly quantified against this enhanced transcriptome.
@@ -84,7 +84,7 @@ To prepare the data for differential testing, `tximport` is used to convert Kall
 * **Testing (`dmTest`):** Executes both gene-level DTU tests (compositional shifts) and transcript-level tests (identifying the specific shifting transcripts).
 
 ### 7. Functional Impact (`IsoformSwitchAnalyzeR`)
-Significant DTU genes and transcripts are passed to `IsoformSwitchAnalyzeR` to predict the biological consequence of the isoform switch (e.g., loss of a protein domain, induction of Nonsense-Mediated Decay, or signal peptide alterations).
+*Not a rule of this pipeline yet.* Significant DTU genes and transcripts can be passed to `IsoformSwitchAnalyzeR` to predict the biological consequence of the isoform switch (e.g., loss of a protein domain, induction of Nonsense-Mediated Decay, or signal peptide alterations).
 
 </details>
 
@@ -94,56 +94,47 @@ Significant DTU genes and transcripts are passed to `IsoformSwitchAnalyzeR` to p
 
 While this workflow natively handles both Single-End (SE) and Paired-End (PE) data, Single-End libraries lack the fragment-level pairing information needed to easily disambiguate complex transcript structures.
 
-When running SE data, the pipeline adjusts `PsiCLASS` parameters to be significantly more conservative:
-* **Voting Depth (`--vd`):** Increased to `3.0 - 4.0` to require stronger coverage evidence.
-* **Retained Intron Support (`--sa`):** Tightened to `1.5 - 2.0` to combat increased intron retention artifacts.
-* **Subexon Classifier (`-c`):** Lowered to `0.03` for stricter precision.
+With SE data, set the `PSICLASS` parameters in `config.yaml` to be significantly more conservative:
+* **Voting Depth (`VD`):** Increase to `3.0 - 4.0` to require stronger coverage evidence.
+* **Retained Intron Support (`SA`):** Tighten to `1.5 - 2.0` to combat increased intron retention artifacts.
+* **Subexon Classifier (`C`):** Lower to `0.03` for stricter precision.
 * **Downstream QC:** Rare "novel" mono-exonic transcripts are treated with extreme skepticism unless validated by orthogonal data.
 
 ---
 
-<details>
-<summary><b>🛠️ Snakemake Configuration Example (PsiCLASS)</b></summary>
-<br>
+## 🛠️ Configuration and Commands
 
-Below is a reference snippet demonstrating how `PsiCLASS` integrates directly into the Snakemake workflow, including automated generation of the trusted introns file from a reference GTF.
+Settings in `config.yaml` (defaults in `local/config/SnakeRNAseq_default.yaml`):
 
-```python
-rule trusted_introns:
-    input:
-        gtf=REF_GTF
-    output:
-        txt=PSI_DIR / "trusted_introns.txt"
-    threads: 1
-    shell:
-        r"""
-        # Extracts introns from exon chains grouped by transcript_id
-        # Output format: chr  start  end  (1-based inclusive)
-        python extract_introns.py {input.gtf} > {output.txt}
-        """
-
-rule psiclass:
-    input:
-        bamlist=PSI_DIR / "bamlist.txt",
-        trusted=PSI_DIR / "trusted_introns.txt"
-    output:
-        vote=PSI_DIR / f"{PSI_PREFIX}_vote.gtf"
-    threads: 16
-    shell:
-        r"""
-        psiclass \
-          --lb {input.bamlist} \
-          -s {input.trusted} \
-          --stranded rf \
-          -p {threads} \
-          -c 0.05 \
-          --vd 2.0 \
-          --sa 1.0 \
-          --tssTesQuantile 0.5 \
-          -o {params.outprefix}
-        """
+```yaml
+STRANDED: "2"                          # 0 unstranded | 1 forward | 2 reverse (TruSeq Stranded); used by every tool
+STAR:
+  OUT_SAM_STRAND_FIELD: "intronMotif"  # needed by PsiCLASS if STRANDED is 0, and always by SplAdder
+USE_TRUSTED_INTRONS: false
+PSICLASS:
+  MIN_SAMPLES: 5                       # keep the new transcripts found in at least this many samples
+  VD: 2.0
+  SA: 1.0
+  C: 0.05
+DRIMSEQ:
+  MIN_COUNT: 10
+  MIN_PROPORTION: 0.1
+DGE:
+  LIMMA_DESIGN_FORMULA: "~0+condition"
+  LIMMA_CONTRASTS:                     # also used by DRIMSeq
+    KO_vs_WT: "KO-WT"
 ```
-</details>
+
+| Command | Main results |
+| :--- | :--- |
+| `snakemake all_kaPSI` | `transcripts_counts.tsv`, `transcripts_tpm.tsv`; the new transcripts are in `kallisto_output/new_transcripts.tsv` |
+| `snakemake DREAMSEQ` | `DREAMSEQ/dreamseq_results.tsv` |
+| `snakemake all_salmon` | `salmon/<sample>/quant.sf` (annotated transcripts only) |
+| `snakemake all_stringtie` | `transcript_count_matrix.csv`, `gene_count_matrix.csv` |
+| `snakemake all_spladder` | `out_spladder/merge_graphs_<event>_C3.*` |
+| `snakemake all_majiq` | `Majiq/Results/tsv/<sample>_cohort.tsv` (needs MAJIQ v3 and its licence, `MAJIQ_LICENSE_FILE`) |
+
+The programs are in the main environment, `local/env/SnakeRNAseq.yaml` (update it for DRIMSeq), except MAJIQ. With `--use-conda` each rule gets its own.
 
 ---
 

@@ -152,12 +152,12 @@ rule bam2bed:
 rule bam_unique:
     input:
         #: Alignments outside the rRNA genes, sorted by coordinate.
-        bam="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.bam",
+        bam="{path}.ribo.ex.bam",
     output:
         #: Alignments of the reads with one position (NH = 1), used by PsiCLASS; BAM.
-        unique_bam="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.unique.bam",
+        unique_bam="{path}.ribo.ex.unique.bam",
         #: Index of the BAM file; BAI.
-        bai="Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.unique.bam.bai",
+        bai="{path}.ribo.ex.unique.bam.bai",
     shell:
         """
         samtools view -b -e '[NH]==1' -o {output.unique_bam} {input.bam}

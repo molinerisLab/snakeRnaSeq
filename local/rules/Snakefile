@@ -99,11 +99,11 @@ rule all_isoform:
         # Kallisto Outputs
         "transcripts_tpm.tsv",  # The merged output
         # StringTie Outputs
-        "stringtie/merged/merged.gtf",  # The merged assembly
-        expand("stringtie/{sample}/quant/abund.tab", sample=SAMPLES),
-        "stringtie/gene_count_matrix.csv",  # (See point 3 below)
+        "stringtie/merged.gtf",  # The merged assembly
+        expand("stringtie/{sample}/abund_merged.tab", sample=SAMPLES),
+        "gene_count_matrix.csv",
         # Spladder Outputs
-        "spladder/quantification/spladder/genes_graph_conf3.quant.pickle",
+        "out_spladder/spladder/genes_graph_conf3.merge_graphs.count.hdf5",
 
 
 rule all_majiq:
@@ -173,19 +173,15 @@ rule all_kallisto:
 
 rule all_spladder:
     input:
-        expand(
-            "spladder/merged/spladder/genes_graph_conf3.merge_graph.pickle",
-            sample=SAMPLES,
-        ),
-        expand(
-            "spladder/quantification/spladder/genes_graph_conf3.quant.pickle",
-            sample=SAMPLES,
-        ),
+        "out_spladder/spladder/genes_graph_conf3.merge_graphs.pickle",
+        "out_spladder/spladder/genes_graph_conf3.merge_graphs.count.hdf5",
 
 
 rule all_stringtie:
     input:
-        expand("stringtie/{sample}/quant/abund.tab", sample=SAMPLES),
+        expand("stringtie/{sample}/abund_merged.tab", sample=SAMPLES),
+        "transcript_count_matrix.csv",
+        "gene_count_matrix.csv",
 
 
 rule all_samb_sort:

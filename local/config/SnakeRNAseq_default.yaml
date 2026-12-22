@@ -69,8 +69,6 @@ LAYOUT: "PAIRED"    # SINGLE | PAIRED
 STRANDED: "0"       # 0 -> unstranded, 1 -> forward, 2 -> reverse  (kept quoted: consumed as a string in shell)
 aligner: "star"     # star | bwa
 TRIMMER: "fastp"    # fastp | trimgalore
-psitrand: "un"
-USE_TRUSTED_INTRONS: false
 SPECIES: human
 UCSC_VERSION: hg38
 
@@ -100,10 +98,10 @@ STAR_MODE: "single_pass"   # single_pass | two_pass_manual | two_pass_basic
 STAR:
   OUT_SAM_TYPE: "BAM SortedByCoordinate" #BAM SortedByCoordinate
   OUT_SAM_ATTRIBUTES: "All" 
-  OUT_SAM_STRAND_FIELD: "None"
+  OUT_SAM_STRAND_FIELD: "None"          # "intronMotif" for new isoforms (PsiCLASS if STRANDED is 0, SplAdder)
   readFilesCommand: "zcat"
   ADDITIONAL_OUTPUT: ""
-  quantMode: "GeneCounts"
+  quantMode: "GeneCounts"               # "GeneCounts TranscriptomeSAM" for salmon_quant_bam
   OUT_FILTER_MULTIMAP_NMAX: 2000       
   sjdbOverhang: 149                     # longest read - 1; also picks the STAR index folder, SJ_<value>
   limitSjdbInsertNsj: 1376300
@@ -253,10 +251,28 @@ CONTAMINANT_INFO:
 
 
 # ============================================================================
-# 13. MAJIQ
+# 13. ISOFORMS
 # ============================================================================
 
-comparisons:
+USE_TRUSTED_INTRONS: false   # true = PsiCLASS uses only the introns of the annotation: no new junctions
+PSICLASS:
+  MIN_SAMPLES: 5             # keep the new transcripts found in at least this many samples
+  VD: 2.0                    # least coverage of a transcript in a sample     (single-end: 3.0-4.0)
+  SA: 1.0                    # least reads supporting a retained intron       (single-end: 1.5-2.0)
+  C: 0.05                    # highest score of an exon; lower is stricter    (single-end: 0.03)
+ADDXS_BIN: "addXS"           # addXS of PsiCLASS, only for the target all_xs
+
+KALLISTO:
+  BOOTSTRAPS: 100
+  FRAGMENT_LENGTH: 200       # single-end only: mean length of the fragments
+  FRAGMENT_SD: 30            # single-end only: its standard deviation
+
+DRIMSEQ:                     # to be tested a transcript needs, in as many samples as the smallest group:
+  MIN_COUNT: 10              #   this many counts
+  MIN_PROPORTION: 0.1        #   this share of the counts of its gene
+
+MAJIQ_LICENSE_FILE: ""       # path of the licence; empty = the environment variable MAJIQ_LICENSE_FILE
+comparisons:                 # not read by any rule yet
   - "WT_ND_vs_KO_ND"
   - "WT_HFD_vs_KO_HFD"
   - "KO_ND_vs_KO_HFD"

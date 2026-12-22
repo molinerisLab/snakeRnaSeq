@@ -92,6 +92,7 @@ dependencies:
   - bioconductor-genomeinfodb
   - bioconductor-rhdf5
   - bioconductor-tximport
+  - bioconductor-drimseq
   - bioconductor-rtracklayer
   - bioconductor-fgsea
 

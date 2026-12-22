@@ -12,10 +12,10 @@ dependencies:
   - bx-python       # Often required for bed/interval manipulations
 
   # Quality control and trimming
-  - fastp
+  - fastp=1.4.0           # Same version as local/env/SnakeRNAseq.yaml
   - fastqc          # Used in qc.smk
   - multiqc         # Used in qc.smk to aggregate reports
-  - trim-galore     # Used in trim.smk
+  - trim-galore=0.6.10    # Used in trim.smk; 2.x counts -j differently
   - rseqc           # Used in rseqc.smk (infer_experiment.py, etc.)
 
   # Alignment tools

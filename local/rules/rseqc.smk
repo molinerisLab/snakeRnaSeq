@@ -6,7 +6,7 @@ RSEQC_REF_BED=GENCODE_DIR+"/basic.annotation.bed"
 # 	infer_experiment.py -r $^2 -i $< > $@
 rule infer_experiment:
     input:
-        bam = "star/{file}.bam",
+        bam = "aligned/{file}.bam",
         ref_bed = COUNT_REF_BED
     output:
         "rseqc/{file}.infer_experiment.txt"
@@ -19,7 +19,7 @@ rule infer_experiment:
 # 	bam_stat.py -i $< > $@
 rule get_bam_stat:
     input:
-        "star/{file}.bam"
+        "aligned/{file}.bam"
     output:
         "rseqc/{file}.bam_stat.txt"
     shell:
@@ -53,7 +53,7 @@ rule get_bam_stat:
 #se qui non va la wilddcard, prova "SAMPLES"
 rule get_junction_saturation:
     input:
-        bam = "star/{file}.bam",
+        bam = "aligned/{file}.bam",
         ref_bed = COUNT_REF_BED
     output:
         "rseqc/{file}.junctionSaturation_plot.r"
@@ -71,7 +71,7 @@ rule get_junction_saturation:
 # 		 $$(tr ":" "\t" < $^3 | bawk '$$2'  | bsort -k2,2n | tail -n 1 | perl -lne 'm/([^\\s]+)\t/; print "--strand $1" if $$1!="determine"')
 rule get_saturation:
     input:
-        bam = "star/{file}.bam",
+        bam = "aligned/{file}.bam",
         ref_bed = COUNT_REF_BED,
         infer_exp = "rseqc/{file}.infer_experiment.txt"
     output:
@@ -89,7 +89,7 @@ rule get_saturation:
 # 	read_duplication.py -i $< -o rseqc/$*
 rule get_dup_rate:
     input:
-        "star/{file}.bam"
+        "aligned/{file}.bam"
     output:
         "rseqc/{file}.pos.DupRate.xls"
     shell:
@@ -119,7 +119,7 @@ rule get_dup_rate:
 # 	inner_distance.py -i $< -o rseqc/$* -r $(RSEQC_REF_BED)
 rule get_inner_distance:
     input:
-        "star/{file}.bam"
+        "aligned/{file}.bam"
     output:
         "rseqc/{file}.inner_distance.txt"
     params:
@@ -147,8 +147,8 @@ rule ALL_skewness:
 
 rule gene_body_coverage: 
     input: 
-        bam = "star/{path}.bam",
-        bai = "star/{path}.bam.bai",
+        bam = "aligned/{path}.bam",
+        bai = "aligned/{path}.bam.bai",
         house_keepers = GENCODE_DIR + "/rseqc.HouseKeepingGenes.bed.gz"
     output:
         text = "rseqc/{path}.geneBodyCoverage.txt",
@@ -162,7 +162,7 @@ rule gene_body_coverage:
 
 rule get_read_distribution:
     input:
-        bam = "star/{file}.bam",
+        bam = "aligned/{file}.bam",
         bed_ref = RSEQC_REF_BED
     output:
         "rseqc/{file}.read_distribution.txt"

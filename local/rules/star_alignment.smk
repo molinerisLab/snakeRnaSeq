@@ -57,25 +57,25 @@ elif config["LAYOUT"] == "PAIRED":
     ruleorder: star_twopass_basic_pe > star_twopass_basic_se
 
 # link_unmapped only serves STAR-emitted FASTQ (single_pass / two_pass_manual).
-# Everything else (two_pass_basic, bwa, SAVE_UNMAPPED=BAM) extracts from the BAM.
-if (
+# Everything else (two_pass_basic, bwa, SAVE_UNMAPPED=BAM) extracts from the BAM, and
+# link_unmapped is not defined: otherwise it would run STAR whenever that BAM cannot be made.
+_star_writes_unmapped = (
     config["aligner"] == "star"
     and config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
     and _star_mode in {"single_pass", "two_pass_manual"}
-):
+)
+
+if _star_writes_unmapped:
     ruleorder: generate_unmapped_pairs > generate_unmapped_R1 > link_unmapped
     ruleorder: generate_unmapped_pairs > generate_unmapped_R2 > link_unmapped
     ruleorder: generate_unmapped_pairs > generate_unmapped_single > link_unmapped
-else:
-    ruleorder: generate_unmapped_R1 > link_unmapped
-    ruleorder: generate_unmapped_R2 > link_unmapped
-    ruleorder: generate_unmapped_single > link_unmapped
 
 
 ######
 # LINK
 ######
 
+# STAR's BAM in each STAR_MODE; link_aligned_bam (alignment_post.smk) links the active one.
 _bam_sources = {
     "single_pass":      lambda wc: f"Results/star/{wc.sample}/Aligned.sortedByCoord.out.bam",
     "two_pass_manual":  lambda wc: f"Results/pass2/{wc.sample}/Aligned.sortedByCoord.out.bam",
@@ -88,18 +88,6 @@ _unmapped_sources = {
     "single_pass":     "Results/star/unmapped/{sample}_unmapped_R{mate}.fastq.gz",
     "two_pass_manual": "Results/pass2/unmapped/{sample}_unmapped_R{mate}.fastq.gz",
 }
-
-rule link_bam:
-    input:
-        _bam_sources[_star_mode],
-    output:
-        "Results/bam/{sample}/Aligned.sortedByCoord.out.bam",
-    log:
-        "Results/bam/{sample}/link_bam.log",
-    conda:
-        "transcript_env.yaml"
-    shell:
-        "ln -srf {input} {output} > {log} 2>&1"
 
 ##############
 # STAR RULES #
@@ -366,28 +354,26 @@ rule star_align_pe:
         """
 
 
-ruleorder: generate_unmapped_pairs > link_unmapped
+if _star_writes_unmapped:
 
-rule link_unmapped:
-    input:
-        _unmapped_sources.get(_star_mode, _unmapped_sources["single_pass"]),
-    output:
-        "fastq/unmapped/{sample}_unmapped_R{mate}.fastq.gz",
-    log:
-        "fastq/unmapped/{sample}_unmapped_R{mate}.log",
-    conda:
-        "transcript_env.yaml"
-    shell:
-        "ln -srf $(realpath {input}) {output}"
+    ruleorder: generate_unmapped_pairs > link_unmapped
+
+    rule link_unmapped:
+        input:
+            _unmapped_sources[_star_mode],
+        output:
+            "fastq/unmapped/{sample}_unmapped_R{mate}.fastq.gz",
+        log:
+            "fastq/unmapped/{sample}_unmapped_R{mate}.log",
+        conda:
+            "transcript_env.yaml"
+        shell:
+            "ln -srf $(realpath {input}) {output}"
 
 
 rule generate_unmapped_single:
     input:
-        lambda wildcards: (
-            f"Results/bam/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
-            if config["aligner"] == "star"
-            else f"aligned_bwa/{wildcards.sample}.aligned.bam"
-        ),
+        "aligned/{sample}.bam",
     output:
         "fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
     conda:
@@ -402,11 +388,7 @@ rule generate_unmapped_single:
 
 rule generate_unmapped_R1:
     input:
-        lambda wildcards: (
-            f"Results/bam/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
-            if config["aligner"] == "star"
-            else f"aligned_bwa/{wildcards.sample}.aligned.bam"
-        ),
+        "aligned/{sample}.bam",
     output:
         "fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
     conda:
@@ -429,11 +411,7 @@ rule all_unmapped_pe:
 
 rule generate_unmapped_R2:
     input:
-        lambda wildcards: (
-            f"Results/bam/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
-            if config["aligner"] == "star"
-            else f"aligned_bwa/{wildcards.sample}.aligned.bam"
-        ),
+        "aligned/{sample}.bam",
     output:
         "fastq/unmapped/{sample}_unmapped_R2.fastq.gz",
     conda:
@@ -454,11 +432,7 @@ rule all_unmap_paired:
 
 rule generate_unmapped_pairs:
     input:
-        bam=lambda wildcards: (
-            f"Results/bam/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
-            if config["aligner"] == "star"
-            else f"aligned_bwa/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
-        )
+        bam="aligned/{sample}.bam"
     output:
         r1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
         r2="fastq/unmapped/{sample}_unmapped_R2.fastq.gz"

@@ -20,13 +20,13 @@ rule all_bai:
         expand("Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.H.unique.bam.bai", sample=SAMPLES)
 
 rule get_bai:
-    """Index a BAM file to create a .bai file (STAR output folders and the short star/ links)."""
+    """Index a BAM file to create a .bai file (STAR output folders and the aligned/ links)."""
     input: 
         "{file}.bam"
     output: 
         "{file}.bam.bai"
     wildcard_constraints:
-        file=r".*Results/pass2.*|.*star_2pass.*|Results/(star|bam)/.+|star/[^/]+"
+        file=r".*Results/pass2.*|.*star_2pass.*|Results/star/.+|aligned/[^/]+"
     shell: 
         "samtools index {input}"
 
@@ -239,16 +239,39 @@ rule clean_bam_downstream:
             echo "no downstream processed bai files found"
         fi
     """
-rule link_star_bam_short:
-    """star/{sample}.bam -> BAM of the active STAR_MODE; short names for RSeQC, featureCounts and usable_reads."""
+
+# =============================================================================
+# 5. ACTIVE ALIGNMENT
+# =============================================================================
+
+def _aligned_bam_source(wildcards):
+    if config["aligner"] == "bwa":
+        # align_pe_bwa and align_se_bwa write to different folders.
+        folder = "aligned_bwa_T30" if config["LAYOUT"] == "PAIRED" else "aligned_bwa"
+        return f"{folder}/{wildcards.sample}/Aligned.sortedByCoord.out.bam"
+    return _bam_sources[_star_mode](wildcards)
+
+#:
+#: @summary: Link the BAM of the configured aligner to the path that all later steps read
+#: @tags: alignment
+#: Counting, RSeQC, flagstat and the unmapped-read extraction read this link, so changing the
+#: aligner or STAR_MODE changes the alignment they all use.
+#:
+rule link_aligned_bam:
     input:
-        "Results/bam/{sample}/Aligned.sortedByCoord.out.bam"
+        #: Alignments of one sample, sorted by coordinate; from BWA, or from the STAR run set by
+        #: STAR_MODE.
+        bam=_aligned_bam_source
     output:
-        "star/{sample}.bam"
+        #: Relative symbolic link to the input BAM.
+        bam="aligned/{sample}.bam"
     wildcard_constraints:
-        sample="|".join(map(re.escape, SAMPLES))
+        # Only sample names: otherwise derived files such as aligned/A.ribo.ex.bam would match too.
+        sample="|".join(map(re.escape, SAMPLES)) or "(?!)"
+    params:
+        target=lambda wildcards, input: os.path.relpath(input.bam, "aligned")
     shell:
-        "ln -sfr {input:q} {output:q}"
+        "ln -sfn {params.target:q} {output.bam:q}"
 
 rule bam_to_cram: 
     input:

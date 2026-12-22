@@ -229,7 +229,7 @@ rule spladder_build:
 
 rule sambamba_sort:
     input:
-        "star/{sample}.bam",
+        "aligned/{sample}.bam",
     output:
         "sambamba/{sample}.sorted.bam",
     threads: 8

@@ -46,8 +46,8 @@ rule featurecounts:
 
 rule featurecounts_ribo_ex:
 	input:
-		file_all=expand("star/{sample}.ribo.ex.bam.featurecounts.count", sample=SAMPLES),
-		file_translate=expand("star/{sample}.ribo.ex.bam.featurecounts.count", sample=SAMPLES[0])
+		file_all=expand("aligned/{sample}.ribo.ex.bam.featurecounts.count", sample=SAMPLES),
+		file_translate=expand("aligned/{sample}.ribo.ex.bam.featurecounts.count", sample=SAMPLES[0])
 	output:
 		"featurecounts.ribo.ex.count.gz"
 	shell: """
@@ -62,7 +62,7 @@ rule featurecounts_ribo_ex:
 
 rule featurecounts_ribo_ex_summary:
 	input:
-		expand("star/{sample}.ribo.ex.bam.featurecounts.count.summary", sample=SAMPLES)
+		expand("aligned/{sample}.ribo.ex.bam.featurecounts.count.summary", sample=SAMPLES)
 	output:
 		"fastq.featurecounts.ribo.ex.count.gz.summary_matrix"
 	#container:
@@ -70,7 +70,7 @@ rule featurecounts_ribo_ex_summary:
 	#conda:
 	#	"../../local/bioinfotree.yaml"
 	shell:
-		"matrix_reduce -t 'star/*.ribo.ex.bam.featurecounts.count.summary' "
+		"matrix_reduce -t 'aligned/*.ribo.ex.bam.featurecounts.count.summary' "
 		"| grep -v Status "
 		"| tab2matrix -r Sample > {output}"
 
@@ -143,11 +143,11 @@ rule usable_reads:
 rule usable_reads_all:
 	input:
 		ribo_ex_matrix="fastq.featurecounts.ribo.ex.count.gz.summary_matrix.reduced",
-		usable_reads=expand("star/{sample}.usable_reads", sample=SAMPLES)
+		usable_reads=expand("aligned/{sample}.usable_reads", sample=SAMPLES)
 	output:
 		"usable_reads.txt"
 	shell:
-		"matrix_reduce -t 'star/*.usable_reads' "
+		"matrix_reduce -t 'aligned/*.usable_reads' "
 		"| translate -a -r {input.ribo_ex_matrix} 1"
 		"| bawk 'BEGIN{{print \"sample\",\"tot\",\"unmap\",\"ribo\",\"non_ribo_multi_map\",\"non_ribo_uniq_map\",\"Assigned\",\"Unassigned_Ambiguity\",\"Unassigned_NoFeatures\"}} {{print}}' > {output}"
 
@@ -160,7 +160,7 @@ rule get_Gep:
         "GEP.count.gz"
     shell: """
         zgrep -v '^#' {input.featurecounts} | cut -f 1,7- \
-        | perl -pe 'if($.==1){{s|star/||g;}}' \
+        | perl -pe 'if($.==1){{s|aligned/||g;}}' \
         | gzip > {output}  
     """  
 

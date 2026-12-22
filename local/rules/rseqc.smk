@@ -148,7 +148,7 @@ rule ALL_skewness:
 rule gene_body_coverage: 
     input: 
         bam = "star/{path}.bam",
-        bai = "star/{path}.bai",
+        bai = "star/{path}.bam.bai",
         house_keepers = GENCODE_DIR + "/rseqc.HouseKeepingGenes.bed.gz"
     output:
         text = "rseqc/{path}.geneBodyCoverage.txt",
@@ -159,22 +159,6 @@ rule gene_body_coverage:
         geneBody_coverage.py -i {input.bam} -r <(zcat {input.house_keepers}) -o rseqc/{wildcards.path};
         sed -i 's|Aligned.sortedByCoord.out|{wildcards.path}|' {output.text};
         """
-
-rule read_distribution:
-    input:
-        bam="star/{sample}.bam",
-        rseqc_ref_bed=RSEQC_REF_BED
-    output:
-        text="rseqc/{sample}.read_distribution.txt"
-    shell:
-        """
-        mkdir -p `dirname {output}`; 
-        read_distribution.py -i {input.bam} -r {input.rseqc_ref_bed} > {output.text}
-
-        """
-
-
-
 
 rule get_read_distribution:
     input:

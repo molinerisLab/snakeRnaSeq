@@ -43,6 +43,13 @@ The first column must be named `sample` and contain the `<sample_name>` of the f
 
 ---
 
+## ⚙️ Reference paths
+
+Edit section 1 (`SYSTEM-SPECIFIC PATHS`) of your dataset's `config.yaml`. `REFERENCE_ROOT` is the folder that contains
+`bioinfotree/task/...`; an exported `REFERENCE_ROOT` environment variable overrides it.
+
+---
+
 ## 🌐 Environment
 
 The pipeline runs on Linux, including WSL2, using Conda.

@@ -17,6 +17,7 @@
 # All absolute paths to reference data / databases live here so a new user has
 # a single place to look. Nothing else below should need editing to port.
 
+REFERENCE_ROOT: "/home/reference_data"   # parent of bioinfotree/task/...; an exported $REFERENCE_ROOT takes precedence
 TMPDIR: "/tmp"                # scratch for intermediate files; point to a large, fast disk (e.g. NVMe) for STAR/sorting
 
 # --- Kraken2 / Bracken databases ---
@@ -57,6 +58,8 @@ CORES:
   star: 16
   kraken2: 12
   bwa: 12
+  samtools: 4
+  featurecounts: 6
 
 
 # ============================================================================

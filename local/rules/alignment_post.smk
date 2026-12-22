@@ -20,13 +20,13 @@ rule all_bai:
         expand("Results/pass2/{sample}/Aligned.sortedByCoord.out.ribo.ex.H.unique.bam.bai", sample=SAMPLES)
 
 rule get_bai:
-    """Index a BAM file to create a .bai file."""
+    """Index a BAM file to create a .bai file (STAR output folders and the short star/ links)."""
     input: 
         "{file}.bam"
     output: 
         "{file}.bam.bai"
     wildcard_constraints:
-        file=".*Results/pass2.*|.*star_2pass.*"
+        file=r".*Results/pass2.*|.*star_2pass.*|Results/(star|bam)/.+|star/[^/]+"
     shell: 
         "samtools index {input}"
 
@@ -196,7 +196,7 @@ rule ltmm:
     output: 
         "{file}.ltmm.gz"
     shell: """
-        r -e 'library(edgeR);\
+        Rscript -e 'library(edgeR);\
             x <- read.table("{input}", header=T,check.names=FALSE,row.names=1);\
             y <- DGEList(counts=x);\
             y <- calcNormFactors(y,method="TMM");\
@@ -239,13 +239,16 @@ rule clean_bam_downstream:
             echo "no downstream processed bai files found"
         fi
     """
-rule symlink_star_bai_short:
+rule link_star_bam_short:
+    """star/{sample}.bam -> BAM of the active STAR_MODE; short names for RSeQC, featureCounts and usable_reads."""
     input:
-        "Results/star/{sample}/Aligned.sortedByCoord.out.bam.bai"
+        "Results/bam/{sample}/Aligned.sortedByCoord.out.bam"
     output:
-        "star/{sample}.bai"
+        "star/{sample}.bam"
+    wildcard_constraints:
+        sample="|".join(map(re.escape, SAMPLES))
     shell:
-        "mkdir -p star; ln -sfr {input} {output}"
+        "ln -sfr {input:q} {output:q}"
 
 rule bam_to_cram: 
     input:
@@ -253,7 +256,7 @@ rule bam_to_cram:
     output:
         "Results/cram/{sample}/Aligned.sortedByCoord.out.cram"
     params:
-        threads = config["CORES"]["samtools"],
+        threads = config["CORES"].get("samtools", 4),
         genome = GENCODE_GENOME_FASTA
     shell:
         """

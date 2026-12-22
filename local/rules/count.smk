@@ -27,8 +27,8 @@ rule featurecounts:
 		summary="{path}.bam.featurecounts.count.summary"
 	# conda:
 	# 	"../../local/env/subread_v2.0.3.yaml"
+	threads: config["CORES"].get("featurecounts", 6)
 	params:
-		cores=config["CORES"],
 		tmpdir=config["TMPDIR"],
 		params=FEATURECOUNTS_PARAM
 	shell:
@@ -42,7 +42,7 @@ rule featurecounts:
 		#"-p -C " ==> paired-end layout
 		"{params.params} "
 		"--tmpDir {params.tmpdir} "
-		"-T {params.cores} "
+		"-T {threads} "
 
 rule featurecounts_ribo_ex:
 	input:
@@ -167,14 +167,16 @@ rule get_Gep:
 
 # GEP.count%exp_filter.gz: GEP.count%gz GEP.count.cpm.expressed_genes
 # 	zcat $< | filter_1col --header 1 1 <(cut -f 1 $^2) | gzip > $@
+# {gepdir}: "" -> featureCounts matrix (used by rule all, DGE, heatmaps)
+#           "filtering/genes/" | "filtering/transcripts/" -> isoform branch (mad_ltmm.smk)
 rule Gep_filter_2:
     input:
-        GEP_count="filtering/{level}/GEP.count.gz",
-        GEP_cpm="filtering/{level}/GEP.count.cpm.expressed_genes"
+        GEP_count="{gepdir}GEP.count.gz",
+        GEP_cpm="{gepdir}GEP.count.cpm.expressed_genes"
     output:
-        "filtering/{level}/GEP.count.exp_filter.gz"
+        "{gepdir}GEP.count.exp_filter.gz"
     wildcard_constraints:
-        level="genes|transcripts"
+        gepdir="(filtering/(genes|transcripts)/)?"
     shell:
         r"""
         zcat {input.GEP_count} \
@@ -222,11 +224,11 @@ rule GEP_metadata:
 
 rule expressed_genes:
     input:
-        "filtering/{level}/GEP.count.cpm.gz"
+        "{gepdir}GEP.count.cpm.gz"
     output:
-        "filtering/{level}/GEP.count.cpm.expressed_genes"
+        "{gepdir}GEP.count.cpm.expressed_genes"
     wildcard_constraints:
-        level="genes|transcripts"
+        gepdir="(filtering/(genes|transcripts)/)?"
     params:
         expressed=config["DGE"]["EXPRESSED_GENES_MIN_CPM"],
         min_sample=config["DGE"]["MIN_NUM_OF_EXPRESSED_SAMPLE"]
@@ -276,11 +278,11 @@ rule rpk:
 
 rule cpm_header:
     input:
-        "filtering/{level}/GEP.count.gz"
+        "{gepdir}GEP.count.gz"
     output:
-        "filtering/{level}/GEP.count.cpm.gz"
+        "{gepdir}GEP.count.cpm.gz"
     wildcard_constraints:
-        level="genes|transcripts"
+        gepdir="(filtering/(genes|transcripts)/)?"
     shell:
         r"""
         Rscript -e '

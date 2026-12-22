@@ -22,6 +22,21 @@ def build_star_flags(d):
     return " ".join(parts)
 
 
+def star_opt(*keys, default=""):
+    """Return the first non-empty config["STAR"] value among `keys`.
+    Use "EXTRA_PASS2.flag" to look inside a nested block. Lets each rule accept the
+    STAR flag name, the per-pass block, or the older UPPER_CASE name.
+    Nothing set -> `default`; "" makes build_star_flags() omit the flag.
+    """
+    for key in keys:
+        val = config["STAR"]
+        for part in key.split("."):
+            val = val.get(part) if isinstance(val, dict) else None
+        if val is not None and val != "":
+            return val
+    return default
+
+
 #############
 # Ruleorder #
 #############
@@ -502,10 +517,12 @@ rule star_align_first_pass:
     params:
         tmpdir=lambda wc, output: os.path.dirname(output.sj),
         read_cmd=config["STAR"]["readFilesCommand"],
-        outfiltermultimapnmax=config["STAR"]["outFilterMultimapNmax"],
-        outFilterMismatchNoverLmax=config["STAR"]["outFilterMismatchNoverLmax"],
-        outFilterMultimapScoreRange=config["STAR"]["outFilterMultimapScoreRange"],
-        outFilterMismatchNmax=config["STAR"]["outFilterMismatchNmax"],       
+        filters=build_star_flags({
+            "outFilterMultimapNmax": star_opt("outFilterMultimapNmax", "EXTRA_PASS1.outFilterMultimapNmax", "OUT_FILTER_MULTIMAP_NMAX"),
+            "outFilterMismatchNoverLmax": star_opt("outFilterMismatchNoverLmax", "EXTRA_PASS1.outFilterMismatchNoverLmax", "OUT_FILTER_MISMATCH_NOVER_LMAX"),
+            "outFilterMismatchNmax": star_opt("outFilterMismatchNmax", "EXTRA_PASS1.outFilterMismatchNmax", "OUT_FILTER_MISMATCH_NMAX"),
+            "outFilterMultimapScoreRange": star_opt("outFilterMultimapScoreRange", "EXTRA_PASS1.outFilterMultimapScoreRange", "MULTIMAP_SCORE_RANGE"),
+        }),
     shell:
         """
         mkdir -p {params.tmpdir}
@@ -516,11 +533,8 @@ rule star_align_first_pass:
             --readFilesIn {input.fq} \
             --readFilesCommand {params.read_cmd} \
             --outFileNamePrefix {params.tmpdir}/{wildcards.sample}_ \
-            --outFilterMultimapNmax {params.outfiltermultimapnmax} \
             --outSAMtype None \
-            --outFilterMismatchNoverLmax {params.outFilterMismatchNoverLmax} \
-            --outFilterMismatchNmax {params.outFilterMismatchNmax} \
-            --outFilterMultimapScoreRange {params.outFilterMultimapScoreRange}
+            {params.filters} \
             > {log} 2>&1
         """
 
@@ -580,20 +594,22 @@ rule star_second_pass:
         "Results/pass2/{sample}/{sample}_star_pass2.log",
     params:
         out_samtype=config["STAR"]["OUT_SAM_TYPE"],
-        outfiltermultimapnmax=config["STAR"]["outFilterMultimapNmax"],
         quant_mode=config["STAR"]["quantMode"],
         sjdbOver=config["STAR"]["sjdbOverhang"],
         read_cmd=config["STAR"]["readFilesCommand"],
         tmpdir=lambda wc, output: os.path.dirname(output.bam),
         star_tmp=lambda wc: f"/mnt/nvme_raid0/tmp/star_pass2/{wc.sample}",
         save_unmapped=config["STAR"]["SAVE_UNMAPPED"],
-        outFilterMismatchNoverLmax=config["STAR"]["outFilterMismatchNoverLmax"],
-        outstrandfield = config["STAR"]["OUT_SAM_STRAND_FIELD"],
-        out_sam_attributes = config["STAR"]["OUT_SAM_ATTRIBUTES"],
-        outFilterMultimapScoreRange=config["STAR"]["outFilterMultimapScoreRange"],
-        outFilterMismatchNmax=config["STAR"]["outFilterMismatchNmax"],
-        outFilterType = config["STAR"]["EXTRA_PASS2"]["outFilterType"],
-        limitSjdbInsertNsj = config["STAR"]["EXTRA_PASS2"]["limitSjdbInsertNsj"],
+        outstrandfield=star_opt("OUT_SAM_STRAND_FIELD", default="intronMotif"),
+        out_sam_attributes=star_opt("OUT_SAM_ATTRIBUTES", default="All"),
+        filters=build_star_flags({
+            "outFilterMultimapNmax": star_opt("outFilterMultimapNmax", "EXTRA_PASS2.outFilterMultimapNmax", "OUT_FILTER_MULTIMAP_NMAX"),
+            "outFilterMismatchNoverLmax": star_opt("outFilterMismatchNoverLmax", "EXTRA_PASS2.outFilterMismatchNoverLmax", "OUT_FILTER_MISMATCH_NOVER_LMAX"),
+            "outFilterMismatchNmax": star_opt("outFilterMismatchNmax", "EXTRA_PASS2.outFilterMismatchNmax", "OUT_FILTER_MISMATCH_NMAX"),
+            "outFilterMultimapScoreRange": star_opt("outFilterMultimapScoreRange", "EXTRA_PASS2.outFilterMultimapScoreRange", "MULTIMAP_SCORE_RANGE"),
+            "outFilterType": star_opt("EXTRA_PASS2.outFilterType", "OUT_FILTER_TYPE"),
+            "limitSjdbInsertNsj": star_opt("EXTRA_PASS2.limitSjdbInsertNsj", "limitSjdbInsertNsj"),
+        }),
     shell:
         """
         mkdir -p {params.tmpdir}
@@ -607,18 +623,13 @@ rule star_second_pass:
             --readFilesIn {input.fq} \
             --readFilesCommand {params.read_cmd} \
             --outSAMstrandField {params.outstrandfield} \
-            --outFilterMultimapNmax {params.outfiltermultimapnmax} \
             --sjdbFileChrStartEnd {input.sj} \
             --sjdbOverhang {params.sjdbOver} \
             --outFileNamePrefix {params.tmpdir}/ \
             --outSAMtype {params.out_samtype} \
             --quantMode {params.quant_mode} \
             --outSAMattributes {params.out_sam_attributes} \
-            --outFilterMismatchNoverLmax {params.outFilterMismatchNoverLmax} \
-            --outFilterMismatchNmax {params.outFilterMismatchNmax} \
-            --outFilterMultimapScoreRange {params.outFilterMultimapScoreRange} \
-            --outFilterType {params.outFilterType} \
-            --limitSjdbInsertNsj {params.limitSjdbInsertNsj} \
+            {params.filters} \
             --outTmpDir {params.star_tmp} \
             $([ "{params.save_unmapped}" = "FASTQ" ] && echo "--outReadsUnmapped Fastx --outSAMunmapped Within" || echo "") \
             > {log} 2>&1

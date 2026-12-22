@@ -45,6 +45,9 @@ The first column must be named `sample` and contain the `<sample_name>` of the f
 
 ## ⚙️ Reference paths
 
+The main configuration is `local/config/SnakeRNAseq_default.yaml`; `dataset/v1/config.yaml` links to it. For a dataset that
+needs its own settings, copy that file to `dataset/<name>/config.yaml` and edit the copy.
+
 Edit section 1 (`SYSTEM-SPECIFIC PATHS`) of your dataset's `config.yaml`. `REFERENCE_ROOT` is the folder that contains
 `bioinfotree/task/...`; an exported `REFERENCE_ROOT` environment variable overrides it.
 

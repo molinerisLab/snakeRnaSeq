@@ -1,3 +1,6 @@
+#: @module: Align the trimmed reads to the genome with STAR, in the way set by STAR_MODE, and extract
+#: the reads that did not map. Also aligns the unmapped pairs to T2T-CHM13.
+
 import os
 
 def build_star_flags(d):
@@ -46,29 +49,24 @@ _star_mode = config.get("STAR_MODE", "two_pass_manual")
 
 if config["LAYOUT"] == "SINGLE":
 
-    ruleorder: generate_unmapped_single > generate_unmapped_R1 > generate_unmapped_pairs
-    ruleorder: generate_unmapped_single > generate_unmapped_R2 > generate_unmapped_pairs
     ruleorder: star_twopass_basic_se > star_twopass_basic_pe
 
 elif config["LAYOUT"] == "PAIRED":
 
-    ruleorder: generate_unmapped_pairs > generate_unmapped_R1 > generate_unmapped_single
-    ruleorder: generate_unmapped_pairs > generate_unmapped_R2 > generate_unmapped_single
     ruleorder: star_twopass_basic_pe > star_twopass_basic_se
 
-# link_unmapped only serves STAR-emitted FASTQ (single_pass / two_pass_manual).
-# Everything else (two_pass_basic, bwa, SAVE_UNMAPPED=BAM) extracts from the BAM, and
-# link_unmapped is not defined: otherwise it would run STAR whenever that BAM cannot be made.
-_star_writes_unmapped = (
-    config["aligner"] == "star"
-    and config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
-    and _star_mode in {"single_pass", "two_pass_manual"}
-)
 
-if _star_writes_unmapped:
-    ruleorder: generate_unmapped_pairs > generate_unmapped_R1 > link_unmapped
-    ruleorder: generate_unmapped_pairs > generate_unmapped_R2 > link_unmapped
-    ruleorder: generate_unmapped_pairs > generate_unmapped_single > link_unmapped
+##################
+# Unmapped reads #
+##################
+
+# Unmapped reads always stay in the BAM: generate_unmapped_* reads them from there, whichever
+# the aligner and STAR_MODE. SAVE_UNMAPPED "FASTQ" makes STAR write them to separate files too.
+STAR_UNMAPPED_FLAGS = "--outSAMunmapped Within"
+if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ":
+    STAR_UNMAPPED_FLAGS = "--outReadsUnmapped Fastx " + STAR_UNMAPPED_FLAGS
+
+UNMAPPED_READS = ["R1", "R2"] if config["LAYOUT"] == "PAIRED" else ["R1"]
 
 
 ######
@@ -82,31 +80,42 @@ _bam_sources = {
     "two_pass_basic":   lambda wc: f"star_2pass/{wc.sample}/Aligned.sortedByCoord.out.bam",
 }
 
-# Where STAR writes its unmapped FASTQ per mode (two_pass_basic emits none —
-# it is served by BAM extraction instead, see generate_unmapped_*).
-_unmapped_sources = {
-    "single_pass":     "Results/star/unmapped/{sample}_unmapped_R{mate}.fastq.gz",
-    "two_pass_manual": "Results/pass2/unmapped/{sample}_unmapped_R{mate}.fastq.gz",
-}
-
 ##############
 # STAR RULES #
 ##############
 
 
+#:
+#: @summary: Align the reads of one single-end sample with STAR in a single pass
+#: @tags: alignment
+#: Used when STAR_MODE is single_pass. Filters come from OUT_FILTER_MULTIMAP_NMAX and the EXTRA_PASS2
+#: block; anything not set there keeps STAR's default.
+#: Reads with inconsistent or non-canonical introns are left out (outSAMstrandField intronMotif).
+#: The genome stays in shared memory when the workflow ends; "STAR --genomeLoad Remove" frees it.
+#:
 rule star_align_se:
     input:
+        #: Trimmed reads; gzipped FASTQ.
         fq="fastq/fastq_trimmed/{sample}_R1.fastq.gz",
+        #: Folder of the STAR index: genome and gene annotation, built for sjdbOverhang.
         idx=STAR_GENOME_DIR,
     output:
+        #: Alignments sorted by coordinate, with the unmapped reads; BAM.
         aln="Results/star/{sample}/Aligned.sortedByCoord.out.bam",
+        #: STAR's main log: settings and messages of the run.
         log="Results/star/{sample}/Log.out",
+        #: Splice junctions found in the sample; tab-separated, no header. Positions are 1-based; strand is 0
+        #: (undefined), 1 (+) or 2 (-); motif is 0 for a non-canonical intron.
+        #: Columns: chrom, intron_start, intron_end, strand, motif, annotated, unique_reads, multimapped_reads, max_overhang
         sj="Results/star/{sample}/SJ.out.tab",
+        #: Unmapped reads written by STAR; gzipped FASTQ. Only when SAVE_UNMAPPED is FASTQ.
         unmapped=(
             "Results/star/unmapped/{sample}_unmapped_R1.fastq.gz"
             if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
             else []
         ),
+        #: Final mapping statistics (input, uniquely mapped, multi-mapped and unmapped reads); read by
+        #: MultiQC.
         log_final="Results/star/{sample}/Log.final.out",
     log:
         "Results/star/{sample}/star.log",
@@ -121,6 +130,7 @@ rule star_align_se:
         read_cmd=config["STAR"]["readFilesCommand"],
         tmpdir=lambda wc, output: os.path.dirname(output.aln),
         save_unmapped=config["STAR"]["SAVE_UNMAPPED"],
+        unmapped_flags=STAR_UNMAPPED_FLAGS,
         extra=lambda wc: build_star_flags(config["STAR"].get("EXTRA_PASS2", {})),
     shell:
         """
@@ -141,7 +151,7 @@ rule star_align_se:
             --outFilterMultimapNmax {params.outfiltermultimapnmax} \
             --outSAMattributes All \
             {params.extra} \
-            $([ "{params.save_unmapped}" = "FASTQ" ] && echo "--outReadsUnmapped Fastx --outSAMunmapped Within" || echo "") \
+            {params.unmapped_flags} \
             > {log} 2>&1
 
         if [ "{params.save_unmapped}" = "FASTQ" ]; then
@@ -151,15 +161,31 @@ rule star_align_se:
         """
 
 
+#:
+#: @summary: Align the read pairs of one paired-end sample with STAR in a single pass
+#: @tags: alignment
+#: Used when STAR_MODE is single_pass. Filters come from OUT_FILTER_MULTIMAP_NMAX and the EXTRA_PASS2
+#: block; anything not set there keeps STAR's default.
+#: The rule stops if the two unmapped FASTQ files do not hold the same pairs.
+#:
 rule star_align_pe:
     input:
+        #: Trimmed reads 1; gzipped FASTQ.
         fq1="fastq/fastq_trimmed/{sample}_R1.fastq.gz",
+        #: Trimmed reads 2; gzipped FASTQ.
         fq2="fastq/fastq_trimmed/{sample}_R2.fastq.gz",
+        #: Folder of the STAR index: genome and gene annotation, built for sjdbOverhang.
         idx=STAR_GENOME_DIR,
     output:
+        #: Alignments sorted by coordinate, with the unmapped reads; BAM.
         aln="Results/star/{sample}/Aligned.sortedByCoord.out.bam",
+        #: STAR's main log: settings and messages of the run.
         log="Results/star/{sample}/Log.out",
+        #: Splice junctions found in the sample; tab-separated, no header. Positions are 1-based; strand is 0
+        #: (undefined), 1 (+) or 2 (-); motif is 0 for a non-canonical intron.
+        #: Columns: chrom, intron_start, intron_end, strand, motif, annotated, unique_reads, multimapped_reads, max_overhang
         sj="Results/star/{sample}/SJ.out.tab",
+        #: Pairs where neither mate mapped; gzipped FASTQ. Only when SAVE_UNMAPPED is FASTQ.
         unmapped=(
             [
                 "Results/star/unmapped/{sample}_unmapped_R1.fastq.gz",
@@ -168,16 +194,23 @@ rule star_align_pe:
             if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
             else []
         ),
+        #: Number of unmapped pairs kept and left out; tab-separated, with header. Only when SAVE_UNMAPPED is
+        #: FASTQ.
+        #: Columns: sample, input_pairs, unmapped_records, pairs_to_classifier, half_mapped_discarded, pct_retained
         qc=(
             "Results/star/unmapped/{sample}_depletion_qc.tsv"
             if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
             else []
         ),
+        #: Final mapping statistics (input, uniquely mapped, multi-mapped and unmapped reads); read by
+        #: MultiQC.
         log_final="Results/star/{sample}/Log.final.out",
     log:
         "Results/star/{sample}/star.log",
     threads:
         config["CORES"]["star"]
+    conda:
+        "transcript_env.yaml"
     params:
         outfiltermultimapnmax=config["STAR"]["OUT_FILTER_MULTIMAP_NMAX"],
         out_samtype=config["STAR"]["OUT_SAM_TYPE"],
@@ -193,11 +226,7 @@ rule star_align_pe:
         extra=lambda wc: build_star_flags(
             config["STAR"].get("EXTRA_PASS2", {})
         ),
-        unmapped_flags=lambda wc: (
-            "--outReadsUnmapped Fastx --outSAMunmapped Within"
-            if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
-            else ""
-        ),
+        unmapped_flags=STAR_UNMAPPED_FLAGS,
     shell:
         r"""
         set -euo pipefail
@@ -347,128 +376,114 @@ rule star_align_pe:
                   "$kept" \
                   "$half_mapped_discarded" \
                   "$pct_retained"
-            }} > {output.qc}
+            }} > "Results/star/unmapped/{wildcards.sample}_depletion_qc.tsv"
         fi
 
         rm -rf {params.tmpdir}/_STARtmp
         """
 
 
-if _star_writes_unmapped:
+if config["LAYOUT"] == "PAIRED":
 
-    ruleorder: generate_unmapped_pairs > link_unmapped
-
-    rule link_unmapped:
+    #:
+    #: @summary: Extract the pairs where neither mate mapped from the BAM of one paired-end sample
+    #: @tags: unmapped reads
+    #: Works in the same way for BWA and for every STAR_MODE. Pairs with one mapped mate are left out.
+    #:
+    rule generate_unmapped_pairs:
         input:
-            _unmapped_sources[_star_mode],
+            #: Alignments of the configured aligner, with the unmapped reads; BAM.
+            bam="aligned/{sample}.bam"
         output:
-            "fastq/unmapped/{sample}_unmapped_R{mate}.fastq.gz",
-        log:
-            "fastq/unmapped/{sample}_unmapped_R{mate}.log",
+            #: Reads 1 of the pairs; gzipped FASTQ.
+            r1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
+            #: Reads 2, in the same order; gzipped FASTQ.
+            r2="fastq/unmapped/{sample}_unmapped_R2.fastq.gz"
+        threads: 4
         conda:
             "transcript_env.yaml"
+        log:
+            "fastq/unmapped/{sample}_unmapped.log"
         shell:
-            "ln -srf $(realpath {input}) {output}"
+            r"""
+            set -euo pipefail
+
+            samtools view \
+                -u \
+                -f 12 \
+                -F 2304 \
+                {input.bam} 2>> {log} \
+            | samtools collate \
+                -u -O - 2>> {log} \
+            | samtools fastq \
+                -@ {threads} \
+                -n \
+                -1 {output.r1} \
+                -2 {output.r2} \
+                -0 /dev/null \
+                -s /dev/null \
+                - 2>> {log}
+            """
+
+else:
+
+    #:
+    #: @summary: Extract the unmapped reads from the BAM of one single-end sample
+    #: @tags: unmapped reads
+    #: Works in the same way for BWA and for every STAR_MODE.
+    #:
+    rule generate_unmapped_single:
+        input:
+            #: Alignments of the configured aligner, with the unmapped reads; BAM.
+            bam="aligned/{sample}.bam"
+        output:
+            #: Unmapped reads; gzipped FASTQ.
+            r1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz"
+        conda:
+            "transcript_env.yaml"
+        log:
+            "fastq/unmapped/{sample}_unmapped_single.log"
+        shell:
+            """
+            (samtools view -f 4 {input.bam} | awk '{{print "@"$1; print $10; print "+"; print $11}}' | gzip > {output.r1}) 2> {log}
+            """
 
 
-rule generate_unmapped_single:
+#:
+#: @summary: Extract the unmapped reads of every sample
+#: @tags: unmapped reads, target
+#:
+rule all_unmapped_pe:
     input:
-        "aligned/{sample}.bam",
-    output:
-        "fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
-    conda:
-        "transcript_env.yaml"
-    log:
-        "fastq/unmapped/{sample}_unmapped_single.log",
-    shell:
-        """
-        samtools view -f 4 {input} | awk '{{print "@"$1; print $10; print "+"; print $11}}' | gzip > {output}
-        """
+        #: Unmapped reads, one file per sample or two as set by LAYOUT; gzipped FASTQ.
+        reads=expand("fastq/unmapped/{sample}_unmapped_{read}.fastq.gz", sample=SAMPLES, read=UNMAPPED_READS),
 
 
-rule generate_unmapped_R1:
+#:
+#: @summary: Extract the unmapped reads of every sample (same as all_unmapped_pe)
+#: @tags: unmapped reads, target
+#:
+rule all_unmap_paired:
     input:
-        "aligned/{sample}.bam",
-    output:
-        "fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
-    conda:
-        "transcript_env.yaml"
-    log:
-        "fastq/unmapped/{sample}_unmapped_R1.log",
-    shell:
-        """
-        samtools view -f 76 {input} | bawk '{{print "@"$1; print $10; print "+"; print $11}}' | gzip > {output}
-    """
+        #: Unmapped reads, one file per sample or two as set by LAYOUT; gzipped FASTQ.
+        reads=rules.all_unmapped_pe.input.reads,
 
-
-# 76=4+8+64 = read unmapped AND mate unmapped AND first in pair, i.e., discard reads that are unmapped but that have mate mapped
-
-rule all_unmapped_pe: 
-    input: 
-        expand("fastq/unmapped/{sample}_unmapped_R1.fastq.gz", sample=SAMPLES),
-        expand("fastq/unmapped/{sample}_unmapped_R2.fastq.gz", sample=SAMPLES),
-
-
-rule generate_unmapped_R2:
-    input:
-        "aligned/{sample}.bam",
-    output:
-        "fastq/unmapped/{sample}_unmapped_R2.fastq.gz",
-    conda:
-        "transcript_env.yaml"
-    log:
-        "fastq/unmapped/{sample}_unmapped_R2.log",
-    shell:
-        """
-        samtools view -f 140 {input} | bawk '{{print "@"$1; print $10; print "+"; print $11}}' | gzip > {output}
-    """
-
-
-# 140=4+8+128 = read unmapped AND mate unmapped AND second in pair, i.e., discard reads that are unmapped but that have mate mapped
-rule all_unmap_paired: 
-    input: 
-        expand("fastq/unmapped/{sample}_unmapped_R1.fastq.gz", sample=SAMPLES),
-        expand("fastq/unmapped/{sample}_unmapped_R2.fastq.gz", sample=SAMPLES),
-
-rule generate_unmapped_pairs:
-    input:
-        bam="aligned/{sample}.bam"
-    output:
-        r1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
-        r2="fastq/unmapped/{sample}_unmapped_R2.fastq.gz"
-    threads: 4
-    conda:
-        "transcript_env.yaml"
-    log:
-        "fastq/unmapped/{sample}_unmapped.log"
-    shell:
-        r"""
-        set -euo pipefail
-
-        samtools view \
-            -u \
-            -f 12 \
-            -F 2304 \
-            {input.bam} 2>> {log} \
-        | samtools collate \
-            -u -O - 2>> {log} \
-        | samtools fastq \
-            -@ {threads} \
-            -n \
-            -1 {output.r1} \
-            -2 {output.r2} \
-            -0 /dev/null \
-            -s /dev/null \
-            - 2>> {log}
-        """
 
 # ==============================================
 # STAR DOUBLE PASS ALIGNMENT (if needed)
 # ==============================================
 
 
+#:
+#: @summary: Find the splice junctions of one sample with a first STAR pass
+#: @tags: alignment
+#: First step of STAR_MODE two_pass_manual; writes no alignments. The multimapping, mismatch and score-range
+#: filters come from the EXTRA_PASS1 block or from the upper-case settings; the rest keeps STAR's default.
+#: The genome stays in shared memory when the workflow ends; "STAR --genomeLoad Remove" frees it.
+#:
 rule star_align_first_pass:
     input:
+        #: Trimmed reads, one file or two as set by LAYOUT; gzipped FASTQ.
         fq=lambda wc: (
             [
                 f"fastq/fastq_trimmed/{wc.sample}_R1.fastq.gz",
@@ -477,11 +492,18 @@ rule star_align_first_pass:
             if config["LAYOUT"] == "PAIRED"
             else [f"fastq/fastq_trimmed/{wc.sample}_R1.fastq.gz"]
         ),
+        #: Folder of the STAR index: genome and gene annotation, built for sjdbOverhang.
         idx=STAR_GENOME_DIR,
     output:
+        #: Splice junctions found in the sample; tab-separated, no header. Positions are 1-based; strand is 0
+        #: (undefined), 1 (+) or 2 (-); motif is 0 for a non-canonical intron.
+        #: Columns: chrom, intron_start, intron_end, strand, motif, annotated, unique_reads, multimapped_reads, max_overhang
         sj="Results/pass1/{sample}/{sample}_SJ.out.tab",
+        #: STAR's main log: settings and messages of the run.
         log="Results/pass1/{sample}/{sample}_Log.out",
+        #: Final mapping statistics of this pass; not shown in the reports.
         log_final="Results/pass1/{sample}/{sample}_Log.final.out",
+        #: Mapping statistics written every minute while STAR runs.
         log_progress="Results/pass1/{sample}/{sample}_Log.progress.out",
     threads: config["CORES"]["star"]
     conda:
@@ -514,11 +536,21 @@ rule star_align_first_pass:
 
 
 
+#:
+#: @summary: Collect the new splice junctions of all samples for the second STAR pass
+#: @tags: alignment
+#: Keeps the junctions that are not in the annotation, have a canonical motif (GT/AG, GC/AG or AT/AC) and
+#: are crossed by more than 2 uniquely mapped reads in at least one sample.
+#:
 rule merge_and_filter_sj:
     input:
-        expand("Results/pass1/{sample}/{sample}_SJ.out.tab", sample=SAMPLES),
+        #: Splice junctions of each sample from the first pass; tab-separated, no header.
+        junctions=expand("Results/pass1/{sample}/{sample}_SJ.out.tab", sample=SAMPLES),
     output:
-        "Results/pass1/merged_filtered_SJ.out.tab",
+        #: Junctions kept, in the format of STAR's SJ.out.tab, no header. A junction found in several samples
+        #: can have one row for each.
+        #: Columns: chrom, intron_start, intron_end, strand, motif, annotated, unique_reads, multimapped_reads, max_overhang
+        junctions="Results/pass1/merged_filtered_SJ.out.tab",
     conda:
         "transcript_env.yaml"
     log:
@@ -533,8 +565,17 @@ rule merge_and_filter_sj:
         """
 
 
+#:
+#: @summary: Align one sample with STAR, using the new junctions found in all samples
+#: @tags: alignment
+#: Second step of STAR_MODE two_pass_manual. The multimapping, mismatch, score-range, junction-filter and
+#: limitSjdbInsertNsj settings come from the EXTRA_PASS2 block or from the upper-case settings; the config's
+#: intron, overhang and outSAMmultNmax settings are not passed to STAR.
+#: Temporary files go to a new folder in TMPDIR, deleted when the rule ends.
+#:
 rule star_second_pass:
     input:
+        #: Trimmed reads, one file or two as set by LAYOUT; gzipped FASTQ.
         fq=lambda wc: (
             [
                 f"fastq/fastq_trimmed/{wc.sample}_R1.fastq.gz",
@@ -543,12 +584,22 @@ rule star_second_pass:
             if config["LAYOUT"] == "PAIRED"
             else [f"fastq/fastq_trimmed/{wc.sample}_R1.fastq.gz"]
         ),
+        #: Folder of the STAR index: genome and gene annotation, built for sjdbOverhang.
         idx=STAR_GENOME_DIR,
+        #: New junctions of all samples, added to the index for this run; tab-separated, no header.
         sj="Results/pass1/merged_filtered_SJ.out.tab",
     output:
+        #: Alignments sorted by coordinate, with the unmapped reads; BAM.
         bam="Results/pass2/{sample}/Aligned.sortedByCoord.out.bam",
+        #: Reads per gene counted by STAR; tab-separated, no header. The first four rows are totals: N_unmapped,
+        #: N_multimapping, N_noFeature, N_ambiguous.
+        #: Columns: gene_id, unstranded, stranded_forward, stranded_reverse
         gene_counts="Results/pass2/{sample}/ReadsPerGene.out.tab",
+        #: Final mapping statistics (input, uniquely mapped, multi-mapped and unmapped reads); read by
+        #: MultiQC.
         log_final="Results/pass2/{sample}/Log.final.out",
+        #: Unmapped reads written by STAR; gzipped FASTQ. Only when SAVE_UNMAPPED is FASTQ. In paired-end data it
+        #: also holds the pairs with one mapped mate, which generate_unmapped_pairs leaves out.
         unmapped=(
             [
                 "Results/pass2/unmapped/{sample}_unmapped_R1.fastq.gz",
@@ -572,8 +623,9 @@ rule star_second_pass:
         sjdbOver=config["STAR"]["sjdbOverhang"],
         read_cmd=config["STAR"]["readFilesCommand"],
         tmpdir=lambda wc, output: os.path.dirname(output.bam),
-        star_tmp=lambda wc: f"/mnt/nvme_raid0/tmp/star_pass2/{wc.sample}",
+        scratch=config["TMPDIR"],
         save_unmapped=config["STAR"]["SAVE_UNMAPPED"],
+        unmapped_flags=STAR_UNMAPPED_FLAGS,
         outstrandfield=star_opt("OUT_SAM_STRAND_FIELD", default="intronMotif"),
         out_sam_attributes=star_opt("OUT_SAM_ATTRIBUTES", default="All"),
         filters=build_star_flags({
@@ -588,8 +640,11 @@ rule star_second_pass:
         """
         mkdir -p {params.tmpdir}
         mkdir -p Results/pass2/unmapped
-        rm -rf {params.star_tmp}
-        mkdir -p $(dirname {params.star_tmp})
+        # STAR creates its temporary folder itself, inside a new one: runs that share TMPDIR and
+        # have samples with the same name do not touch each other's files.
+        mkdir -p {params.scratch}
+        star_tmp=$(mktemp -d {params.scratch}/star_pass2.XXXXXX)
+        trap 'rm -rf -- "$star_tmp"' EXIT
         STAR \
             --runThreadN {threads} \
             --genomeDir {input.idx} \
@@ -604,8 +659,8 @@ rule star_second_pass:
             --quantMode {params.quant_mode} \
             --outSAMattributes {params.out_sam_attributes} \
             {params.filters} \
-            --outTmpDir {params.star_tmp} \
-            $([ "{params.save_unmapped}" = "FASTQ" ] && echo "--outReadsUnmapped Fastx --outSAMunmapped Within" || echo "") \
+            --outTmpDir "$star_tmp/STARtmp" \
+            {params.unmapped_flags} \
             > {log} 2>&1
 
         if [ "{params.save_unmapped}" = "FASTQ" ]; then
@@ -616,30 +671,42 @@ rule star_second_pass:
                 gzip -c {params.tmpdir}/Unmapped.out.mate2 > Results/pass2/unmapped/{wildcards.sample}_unmapped_R2.fastq.gz
             fi
         fi
-        rm -rf {params.star_tmp}
         rm -f {params.tmpdir}/Unmapped.out.mate1 {params.tmpdir}/Unmapped.out.mate2
         """
 
 
 
 
+#:
+#: @summary: Align one single-end sample with STAR in two passes within a single run
+#: @tags: alignment
+#: Used when STAR_MODE is two_pass_basic: STAR maps the reads, adds the junctions it finds to the index and
+#: maps the reads again. Samples do not share their junctions.
+#: The filter settings of the config are not passed: STAR's defaults apply (for example, reads with more
+#: than 10 locations count as unmapped).
+#: Reads with inconsistent or non-canonical introns are left out (outSAMstrandField intronMotif).
+#:
 rule star_twopass_basic_se:
-    """
-    STAR 2-pass Basic mode (single-end).
-    STAR automatically:
-    1. Maps reads (1st pass)
-    2. Extracts junctions
-    3. Updates splice junction DB
-    4. Re-maps reads using updated junctions (2nd pass)
-    """
     input:
+        #: Trimmed reads; gzipped FASTQ.
         fq=lambda wc: f"fastq/fastq_trimmed/{wc.sample}_R1.fastq.gz",
+        #: Folder of the STAR index: genome and gene annotation, built for sjdbOverhang.
         idx=STAR_GENOME_DIR,
     output:
+        #: Alignments sorted by coordinate, with the unmapped reads; BAM.
         bam="star_2pass/{sample}/Aligned.sortedByCoord.out.bam",
+        #: Splice junctions found in the sample; tab-separated, no header. Positions are 1-based; strand is 0
+        #: (undefined), 1 (+) or 2 (-); motif is 0 for a non-canonical intron.
+        #: Columns: chrom, intron_start, intron_end, strand, motif, annotated, unique_reads, multimapped_reads, max_overhang
         sj="star_2pass/{sample}/SJ.out.tab",
+        #: Reads per gene counted by STAR; tab-separated, no header. The first four rows are totals: N_unmapped,
+        #: N_multimapping, N_noFeature, N_ambiguous.
+        #: Columns: gene_id, unstranded, stranded_forward, stranded_reverse
         gene_counts="star_2pass/{sample}/ReadsPerGene.out.tab",
+        #: STAR's main log: settings and messages of the run.
         log="star_2pass/{sample}/Log.out",
+        #: Final mapping statistics (input, uniquely mapped, multi-mapped and unmapped reads); read by
+        #: MultiQC.
         log_final="star_2pass/{sample}/Log.final.out",
     threads: config["CORES"]["star"]
     conda:
@@ -669,29 +736,55 @@ rule star_twopass_basic_se:
             --outFileNamePrefix {params.out_dir}/ \
             --outSAMtype {params.outsamtype} \
             --outSAMunmapped Within \
-            --quantMode {params.quantmode}
+            --quantMode {params.quantmode} \
+            > {log} 2>&1
         """
 
 
 
+#:
+#: @summary: Align every sample with STAR in two_pass_basic mode, whatever STAR_MODE is
+#: @tags: alignment, target
+#:
 rule all_s2p_basic:
     input:
-        expand("star_2pass/{sample}/Aligned.sortedByCoord.out.bam", sample=SAMPLES),
+        #: Alignments sorted by coordinate; BAM.
+        bam=expand("star_2pass/{sample}/Aligned.sortedByCoord.out.bam", sample=SAMPLES),
 
 
+#:
+#: @summary: Align one paired-end sample with STAR in two passes within a single run
+#: @tags: alignment
+#: Used when STAR_MODE is two_pass_basic: STAR maps the reads, adds the junctions it finds to the index and
+#: maps the reads again. Samples do not share their junctions.
+#: The filter settings of the config are not passed: STAR's defaults apply (for example, reads with more
+#: than 10 locations count as unmapped).
+#: Reads with inconsistent or non-canonical introns are left out (outSAMstrandField intronMotif).
+#: twopass1readsN limits the reads used in the first pass; by default all are used.
+#:
 rule star_twopass_basic_pe:
-    """
-    STAR 2-pass Basic mode (paired-end).
-    """
     input:
+        #: Trimmed reads 1; gzipped FASTQ.
         fq1=lambda wc: f"fastq/fastq_trimmed/{wc.sample}_R1.fastq.gz",
+        #: Trimmed reads 2; gzipped FASTQ.
         fq2=lambda wc: f"fastq/fastq_trimmed/{wc.sample}_R2.fastq.gz",
+        #: Folder of the STAR index: genome and gene annotation, built for sjdbOverhang.
         idx=STAR_GENOME_DIR,
     output:
+        #: Alignments sorted by coordinate, with the unmapped reads; BAM.
         bam="star_2pass/{sample}/Aligned.sortedByCoord.out.bam",
+        #: Splice junctions found in the sample; tab-separated, no header. Positions are 1-based; strand is 0
+        #: (undefined), 1 (+) or 2 (-); motif is 0 for a non-canonical intron.
+        #: Columns: chrom, intron_start, intron_end, strand, motif, annotated, unique_reads, multimapped_reads, max_overhang
         sj="star_2pass/{sample}/SJ.out.tab",
+        #: Reads per gene counted by STAR; tab-separated, no header. The first four rows are totals: N_unmapped,
+        #: N_multimapping, N_noFeature, N_ambiguous.
+        #: Columns: gene_id, unstranded, stranded_forward, stranded_reverse
         gene_counts="star_2pass/{sample}/ReadsPerGene.out.tab",
+        #: STAR's main log: settings and messages of the run.
         log="star_2pass/{sample}/Log.out",
+        #: Final mapping statistics (input, uniquely mapped, multi-mapped and unmapped reads); read by
+        #: MultiQC.
         log_final="star_2pass/{sample}/Log.final.out",
     threads: config["CORES"]["star"]
     conda:
@@ -723,24 +816,54 @@ rule star_twopass_basic_pe:
             --outFileNamePrefix {params.out_dir}/ \
             --outSAMtype {params.outsamtype} \
             --outSAMunmapped Within \
-            --quantMode {params.quantmode}
+            --quantMode {params.quantmode} \
+            > {log} 2>&1
         """
 
-rule all_star_chm: 
-    input: 
-        expand("Results/star_CHM/{sample}/Aligned.sortedByCoord.out.bam", sample=CHM13_SAMPLES)
+def chm13_star_index(wildcards):
+    index = config["STAR"].get("GENOME_DIR_CHM")
+    if not index:
+        raise WorkflowError("Set STAR: GENOME_DIR_CHM (STAR index of T2T-CHM13) in the config to align to CHM13.")
+    return index
 
 
+#:
+#: @summary: Align the unmapped pairs of every sample of the CHM13 subset to T2T-CHM13
+#: @tags: unmapped reads, target
+#:
+rule all_star_chm:
+    input:
+        #: Alignments to T2T-CHM13, sorted by coordinate; BAM.
+        bam=expand("Results/star_CHM/{sample}/Aligned.sortedByCoord.out.bam", sample=CHM13_SAMPLES)
+
+
+#:
+#: @summary: Align to T2T-CHM13 the pairs of one sample that did not map to the main genome
+#: @tags: unmapped reads
+#: Reads the pairs left by the configured aligner and STAR_MODE. Filters come from OUT_FILTER_MULTIMAP_NMAX
+#: and the EXTRA_PASS2 block. The rule stops if the pairs written do not match those in the BAM.
+#: Paired-end data only.
+#:
 rule star_align_pe_CHM:
     input:
-        fq1="Results/star/unmapped/{sample}_unmapped_R1.fastq.gz",
-        fq2="Results/star/unmapped/{sample}_unmapped_R2.fastq.gz",
-        idx=config["STAR"]["GENOME_DIR_CHM"],
+        #: Reads 1 of the pairs where neither mate mapped to the main genome; gzipped FASTQ.
+        fq1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
+        #: Reads 2, in the same order; gzipped FASTQ.
+        fq2="fastq/unmapped/{sample}_unmapped_R2.fastq.gz",
+        #: Folder of the STAR index of T2T-CHM13, set by GENOME_DIR_CHM.
+        idx=chm13_star_index,
     output:
+        #: Alignments sorted by coordinate, with the unmapped reads; BAM.
         aln="Results/star_CHM/{sample}/Aligned.sortedByCoord.out.bam",
+        #: STAR's main log: settings and messages of the run.
         star_log="Results/star_CHM/{sample}/Log.out",
+        #: Splice junctions found in the sample; tab-separated, no header. Positions are 1-based; strand is 0
+        #: (undefined), 1 (+) or 2 (-); motif is 0 for a non-canonical intron.
+        #: Columns: chrom, intron_start, intron_end, strand, motif, annotated, unique_reads, multimapped_reads, max_overhang
         sj="Results/star_CHM/{sample}/SJ.out.tab",
+        #: Final mapping statistics; not shown in the reports.
         log_final="Results/star_CHM/{sample}/Log.final.out",
+        #: Pairs where neither mate mapped to T2T-CHM13 either; gzipped FASTQ. Only when SAVE_UNMAPPED is FASTQ.
         unmapped=(
             [
                 "Results/star_CHM/unmapped/{sample}_unmapped_R1.fastq.gz",
@@ -749,6 +872,8 @@ rule star_align_pe_CHM:
             if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
             else []
         ),
+        #: Number of pairs still unmapped; tab-separated, with header. Only when SAVE_UNMAPPED is FASTQ.
+        #: Columns: sample, input_pairs, pairs_to_classifier, pct_retained_after_chm13
         depletion_qc=(
             ["Results/star_CHM/unmapped/{sample}_depletion_qc.tsv"]
             if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
@@ -766,11 +891,7 @@ rule star_align_pe_CHM:
         extra=lambda wc: build_star_flags(
             config["STAR"].get("EXTRA_PASS2", {})
         ),
-        unmapped_flags=lambda wc: (
-            "--outSAMunmapped Within"
-            if config["STAR"]["SAVE_UNMAPPED"] == "FASTQ"
-            else ""
-        ),
+        unmapped_flags="--outSAMunmapped Within",
     conda:
         "transcript_env.yaml"
     shell:

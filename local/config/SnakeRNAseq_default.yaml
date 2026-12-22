@@ -104,8 +104,9 @@ STAR:
   ADDITIONAL_OUTPUT: ""
   quantMode: "GeneCounts"
   OUT_FILTER_MULTIMAP_NMAX: 2000       
-  sjdbOverhang: "60"
+  sjdbOverhang: 149                     # longest read - 1; also picks the STAR index folder, SJ_<value>
   limitSjdbInsertNsj: 1376300
+  twopass1readsN: -1                    # two_pass_basic, paired-end: reads used in the first pass (-1 = all)
   SAVE_UNMAPPED: "FASTQ"                # BAM | FASTQ
   VERSION: "2.7.11b"
   GENOME_DIR_CHM: "/home/reference_data/bioinfotree/task/gencode/dataset/hsapiens/T2T-CHM13v2.0/GCF_009914755.1_T2T-CHM13v2.0.star_index/2.7.11a"

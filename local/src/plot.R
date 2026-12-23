@@ -45,6 +45,10 @@ num  <- num  %>% mutate(across(all_of(sample_cols), as.numeric))
 
 n_samples <- length(sample_cols)
 
+if (!any(num$taxonomy_lvl == "S")) {
+  stop("No species in ", num_file, ": BRACKEN braken_level must be S for this plot")
+}
+
 # ---- Species-level stats ----
 species_frac <- frac %>%
   filter(taxonomy_lvl == "S") %>%
@@ -240,85 +244,86 @@ species_90 <- species_stats %>%
   filter(n_present_frac >= threshold_count, n_present_num >= threshold_count)
 
 if (nrow(species_90) == 0) {
-  stop("No species found in >=", threshold_pct, "% of samples.")
-}
+  warning("No species found in >=", threshold_pct, "% of samples — skipping that plot.")
+} else {
 
-if (nrow(species_90) < top_n) {
-  warning("Only ", nrow(species_90), " species meet the ", threshold_pct, "% criterion (requested top_n = ", top_n, ").")
-}
+  if (nrow(species_90) < top_n) {
+    warning("Only ", nrow(species_90), " species meet the ", threshold_pct, "% criterion (requested top_n = ", top_n, ").")
+  }
 
-top10_90 <- species_90 %>%
-  arrange(desc(mean_fraction)) %>%
-  slice_head(n = top_n)
+  top10_90 <- species_90 %>%
+    arrange(desc(mean_fraction)) %>%
+    slice_head(n = top_n)
 
-# Save summary
-top10_90_summary <- top10_90 %>%
-  select(
-    all_of(id_cols),
-    n_present_frac,
-    n_present_num,
-    mean_fraction,
-    total_fraction,
-    total_counts
+  # Save summary
+  top10_90_summary <- top10_90 %>%
+    select(
+      all_of(id_cols),
+      n_present_frac,
+      n_present_num,
+      mean_fraction,
+      total_fraction,
+      total_counts
+    )
+
+  write_tsv(top10_90_summary, file.path(output_dir, paste0("top", top_n, "_species_present_", threshold_pct, "perc.tsv")))
+
+  # ---- Prepare plotting data ----
+
+  # FRACTION
+  plot_frac_90 <- frac %>%
+    inner_join(top10_90 %>% select(all_of(id_cols)), by = id_cols) %>%
+    select(name, all_of(sample_cols)) %>%
+    pivot_longer(cols = -name, names_to = "sample", values_to = "value") %>%
+    mutate(type = "Fraction")
+
+  # COUNTS
+  plot_num_90 <- num %>%
+    inner_join(top10_90 %>% select(all_of(id_cols)), by = id_cols) %>%
+    select(name, all_of(sample_cols)) %>%
+    pivot_longer(cols = -name, names_to = "sample", values_to = "value") %>%
+    mutate(type = "Counts")
+
+  # Combine
+  plot_df_90 <- bind_rows(plot_frac_90, plot_num_90)
+
+  # Order samples for the 90% plot
+  sample_order_90 <- plot_frac_90 %>%
+    group_by(sample) %>%
+    summarise(total = sum(value, na.rm = TRUE), .groups = "drop") %>%
+    arrange(total) %>%
+    pull(sample)
+
+  plot_df_90 <- plot_df_90 %>%
+    mutate(sample = factor(sample, levels = sample_order_90))
+
+  # ---- Plot ----
+  p_90 <- ggplot(plot_df_90, aes(x = sample, y = value, fill = name)) +
+    geom_col(width = 1, color = "black", linewidth = 0.2) +
+    facet_wrap(~type, scales = "free_y", ncol = 1) +
+    theme_minimal(base_size = 11) +
+    theme(
+      axis.text.x = element_blank(),
+      axis.ticks.x = element_blank(),
+      panel.grid.major.x = element_blank(),
+      legend.position = "right"
+    ) +
+    labs(
+      title = paste0("Top ", top_n, " species present in ≥", threshold_pct, "% of samples"),
+      subtitle = paste0("Threshold: ≥", threshold_count, " / ", n_samples, " samples"),
+      x = "Samples",
+      y = "Abundance",
+      fill = "Species"
+    )
+
+  ggsave(
+    file.path(output_dir, paste0("top", top_n, "_species_present_", threshold_pct, "perc_stacked.png")),
+    p_90,
+    width = 16,
+    height = 8,
+    dpi = 300
   )
-
-write_tsv(top10_90_summary, file.path(output_dir, paste0("top", top_n, "_species_present_", threshold_pct, "perc.tsv")))
-
-# ---- Prepare plotting data ----
-
-# FRACTION
-plot_frac_90 <- frac %>%
-  inner_join(top10_90 %>% select(all_of(id_cols)), by = id_cols) %>%
-  select(name, all_of(sample_cols)) %>%
-  pivot_longer(cols = -name, names_to = "sample", values_to = "value") %>%
-  mutate(type = "Fraction")
-
-# COUNTS
-plot_num_90 <- num %>%
-  inner_join(top10_90 %>% select(all_of(id_cols)), by = id_cols) %>%
-  select(name, all_of(sample_cols)) %>%
-  pivot_longer(cols = -name, names_to = "sample", values_to = "value") %>%
-  mutate(type = "Counts")
-
-# Combine
-plot_df_90 <- bind_rows(plot_frac_90, plot_num_90)
-
-# Order samples for the 90% plot
-sample_order_90 <- plot_frac_90 %>%
-  group_by(sample) %>%
-  summarise(total = sum(value, na.rm = TRUE), .groups = "drop") %>%
-  arrange(total) %>%
-  pull(sample)
-
-plot_df_90 <- plot_df_90 %>%
-  mutate(sample = factor(sample, levels = sample_order_90))
-
-# ---- Plot ----
-p_90 <- ggplot(plot_df_90, aes(x = sample, y = value, fill = name)) +
-  geom_col(width = 1, color = "black", linewidth = 0.2) +
-  facet_wrap(~type, scales = "free_y", ncol = 1) +
-  theme_minimal(base_size = 11) +
-  theme(
-    axis.text.x = element_blank(),
-    axis.ticks.x = element_blank(),
-    panel.grid.major.x = element_blank(),
-    legend.position = "right"
-  ) +
-  labs(
-    title = paste0("Top ", top_n, " species present in ≥", threshold_pct, "% of samples"),
-    subtitle = paste0("Threshold: ≥", threshold_count, " / ", n_samples, " samples"),
-    x = "Samples",
-    y = "Abundance",
-    fill = "Species"
-  )
-
-ggsave(
-  file.path(output_dir, paste0("top", top_n, "_species_present_", threshold_pct, "perc_stacked.png")),
-  p_90,
-  width = 16,
-  height = 8,
-  dpi = 300
-)
+}
 
 
 # ---- Optional: subset plot from names_file ----

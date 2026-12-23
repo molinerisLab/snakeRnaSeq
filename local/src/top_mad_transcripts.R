@@ -21,6 +21,7 @@
 # ----------------------------------------------------------------------------
 
 suppressMessages({
+  library(optparse)
   library(data.table)
   library(matrixStats)
   library(edgeR)
@@ -29,34 +30,35 @@ suppressMessages({
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-RAW_TX_FILE   <- "transcripts_counts.tsv"          # raw counts (for the filter)
-TMM_TX_FILE   <- "transcripts_counts.tmm.tsv"       # TMM-normalized tx (for MAD)
-TMM_GENE_FILE <- "tximport_genes_counts.tmm.tsv"    # TMM-normalized gene (for MAD)
-ANNO_FILE     <- "gene_id_to_symbol.tsv"
-GTF_CANDIDATES <- c(
-  "Resources/gencode.v46.primary_assembly.annotation.gtf",
-  "../Resources/gencode.v46.primary_assembly.annotation.gtf",
-  "../../dataset/v1/Resources/gencode.v46.primary_assembly.annotation.gtf"
-)
-
-MIN_CPM     <- 1     # edgeR expression filter: CPM threshold
-MIN_SAMPLES <- 10    # ... in at least this many samples
+opt <- parse_args(OptionParser(option_list = list(
+  make_option("--raw_transcripts", help = "Counts of the transcripts, not normalised (for the filter)"),
+  make_option("--tmm_transcripts", help = "TMM-normalised transcripts (for the MAD)"),
+  make_option("--tmm_genes", help = "TMM-normalised genes (for the MAD)"),
+  make_option("--transcript_to_gene", help = "Table with target_id, gene_id and gene_name"),
+  make_option("--gtf", help = "Annotation, to know the protein-coding genes"),
+  make_option("--min_cpm", type = "double", help = "Expression filter: CPM threshold"),
+  make_option("--min_samples", type = "integer", help = "Expression filter: samples that must reach it"),
+  make_option("--rnk", help = "Ranking to write"),
+  make_option("--plots_dir", default = "plots", help = "Folder of the other tables [default %default]")
+)))
+MIN_CPM     <- opt$min_cpm
+MIN_SAMPLES <- opt$min_samples
 N_ENRICHR   <- 500   # top-N symbols for the EnrichR input list
 
 # ---------------------------------------------------------------------------
 # Load
 # ---------------------------------------------------------------------------
 cat("Loading TMM-normalized data...\n")
-genes <- fread(TMM_GENE_FILE)
-tx    <- fread(TMM_TX_FILE)
+genes <- fread(opt$tmm_genes)
+tx    <- fread(opt$tmm_transcripts)
 setnames(genes, 1, "Gene_ID")
 setnames(tx, 1, "Transcript_ID")
 
 cat("Mapping transcripts to genes...\n")
-split_names <- strsplit(tx$Transcript_ID, "\\|")
-tx[, Gene_ID := sapply(split_names, function(x) {
-  if (length(x) >= 2) return(x[2]) else return(x[1])
-})]
+# The names of the new isoforms do not have the gene, so it comes from the table.
+tx2gene <- fread(opt$transcript_to_gene, colClasses = "character", sep = "\t", quote = "")
+tx[, Gene_ID := tx2gene$gene_id[match(Transcript_ID, tx2gene$target_id)]]
+if (anyNA(tx$Gene_ID)) stop(sum(is.na(tx$Gene_ID)), " transcripts are not in ", opt$transcript_to_gene)
 
 sample_cols <- setdiff(names(tx), c("Transcript_ID", "Gene_ID"))
 
@@ -64,9 +66,9 @@ sample_cols <- setdiff(names(tx), c("Transcript_ID", "Gene_ID"))
 # FIX (review ~006): edgeR expression filter BEFORE computing the MAD.
 # Applied on RAW counts (cpm() needs raw), then carried to the TMM matrix.
 # ---------------------------------------------------------------------------
-cat(sprintf("Applying edgeR expression filter: CPM >= %d in >= %d samples...\n",
+cat(sprintf("Applying edgeR expression filter: CPM >= %g in >= %d samples...\n",
             MIN_CPM, MIN_SAMPLES))
-raw <- fread(RAW_TX_FILE)
+raw <- fread(opt$raw_transcripts)
 setnames(raw, 1, "Transcript_ID")
 
 # align raw to the TMM transcript rows and the same sample columns
@@ -76,7 +78,7 @@ rownames(raw_mat) <- tx$Transcript_ID
 if (anyNA(raw_mat[, 1])) {
   n_missing <- sum(is.na(raw_mat[, 1]))
   stop(sprintf("%d transcripts in %s not found in %s — cannot filter.",
-               n_missing, TMM_TX_FILE, RAW_TX_FILE))
+               n_missing, opt$tmm_transcripts, opt$raw_transcripts))
 }
 
 dge  <- DGEList(counts = raw_mat)
@@ -110,8 +112,8 @@ cat("TOP 10 TRANSCRIPTS WITH HIGHEST MAD:\n")
 cat("=========================================\n")
 top10_high_tx <- merged_dt[order(-Transcript_MAD)][seq_len(min(10, .N))]
 print(top10_high_tx)
-dir.create("plots", showWarnings = FALSE)
-fwrite(top10_high_tx, "plots/top10_highest_transcript_MAD.csv")
+dir.create(opt$plots_dir, showWarnings = FALSE)
+fwrite(top10_high_tx, file.path(opt$plots_dir, "top10_highest_transcript_MAD.csv"))
 
 cat("\n=========================================\n")
 cat("HIGH-VARIANCE TRANSCRIPT vs LOW-VARIANCE GENE (isoform switching):\n")
@@ -120,8 +122,8 @@ cat("=========================================\n")
 # which is stable because anti-correlated isoforms keep the total steady.
 merged_dt[, MAD_diff := Transcript_MAD - Gene_MAD]
 top1000_switchers <- merged_dt[order(-MAD_diff)][seq_len(min(1000, .N))]
-fwrite(top1000_switchers, "plots/top1000_isoform_switching.csv")
-fwrite(merged_dt[order(-MAD_diff)], "plots/all_MAD_diff.csv")
+fwrite(top1000_switchers, file.path(opt$plots_dir, "top1000_isoform_switching.csv"))
+fwrite(merged_dt[order(-MAD_diff)], file.path(opt$plots_dir, "all_MAD_diff.csv"))
 
 # ---------------------------------------------------------------------------
 # .rnk export for SnakeGSEA  (protein-coding, symbol-collapsed)
@@ -129,39 +131,36 @@ fwrite(merged_dt[order(-MAD_diff)], "plots/all_MAD_diff.csv")
 cat("\n=========================================\n")
 cat("PREPARING .rnk FILE FOR SnakeGSEA:\n")
 cat("=========================================\n")
-anno_map <- fread(ANNO_FILE)
+anno_map <- unique(tx2gene[, .(Geneid = gene_id, Symbol = gene_name)], by = "Geneid")
 
 cat("Extracting protein-coding gene symbols from GTF...\n")
-gtf_file <- GTF_CANDIDATES[file.exists(GTF_CANDIDATES)][1]
-if (!is.na(gtf_file)) {
-  cmd <- sprintf("awk '$3 == \"gene\" && /protein_coding/ {match($0, /gene_name \"([^\"]+)\"/, arr); if (arr[1] != \"\") print arr[1]}' %s", gtf_file)
-  pc_genes <- unique(system(cmd, intern = TRUE))
-  cat(sprintf("Found %d protein-coding genes in GTF.\n", length(pc_genes)))
-} else {
-  cat("Warning: GTF file not found. Skipping protein-coding filter.\n")
-  pc_genes <- NULL
-}
+cmd <- sprintf(paste("awk -F '\\t' '$3 == \"gene\" && $9 ~ /gene_(bio)?type \"protein_coding\"/",
+                     "{split($9, a, \"gene_name \\\"\"); split(a[2], b, \"\\\"\"); if (b[1] != \"\") print b[1]}' %s"),
+               shQuote(opt$gtf))
+pc_genes <- unique(system(cmd, intern = TRUE))
+if (!length(pc_genes)) stop("No protein-coding gene in ", opt$gtf)
+cat(sprintf("Found %d protein-coding genes in GTF.\n", length(pc_genes)))
 
 gsea_data <- merge(merged_dt, anno_map, by.x = "Gene_ID", by.y = "Geneid", all.x = TRUE)
 gsea_data <- gsea_data[Symbol != Gene_ID & !is.na(Symbol)]
-if (!is.null(pc_genes)) gsea_data <- gsea_data[Symbol %in% pc_genes]
+gsea_data <- gsea_data[Symbol %in% pc_genes]
 
 rnk_df <- gsea_data[, .(Symbol, MAD_diff)]
 rnk_df <- rnk_df[, .(MAD_diff = max(MAD_diff, na.rm = TRUE)), by = Symbol]
 rnk_df <- rnk_df[!is.infinite(MAD_diff) & !is.na(MAD_diff)]
 rnk_df <- rnk_df[order(-MAD_diff)]
-fwrite(rnk_df, "isoform_switching.rnk", sep = "\t", col.names = FALSE)
-cat(sprintf("Exported isoform_switching.rnk (%d genes).\n", nrow(rnk_df)))
+fwrite(rnk_df, opt$rnk, sep = "\t", col.names = FALSE)
+cat(sprintf("Exported %s (%d genes).\n", opt$rnk, nrow(rnk_df)))
 
 cat("\n=========================================\n")
 cat("EXPORTING TOP-N VARIABLE GENES FOR ENRICHR:\n")
 cat("=========================================\n")
 enrichr_targets <- head(rnk_df$Symbol, N_ENRICHR)
-write.table(enrichr_targets, "plots/EnrichR_input_list.txt",
+write.table(enrichr_targets, file.path(opt$plots_dir, "EnrichR_input_list.txt"),
             quote = FALSE, row.names = FALSE, col.names = FALSE)
 cat(sprintf("EnrichR input list: %d symbols.\n", length(enrichr_targets)))
 
-write.table(rnk_df$Symbol, "plots/EnrichR_background_list.txt",
+write.table(rnk_df$Symbol, file.path(opt$plots_dir, "EnrichR_background_list.txt"),
             quote = FALSE, row.names = FALSE, col.names = FALSE)
 cat(sprintf("EnrichR background list: %d genes.\n", nrow(rnk_df)))
 cat("Done.\n")

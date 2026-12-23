@@ -1,32 +1,21 @@
-#!/usr/bin/env R स्क्रिप्ट
+#!/usr/bin/env Rscript
+# Usage: extract_genes_from_heatmap_rds.R <heatmap.Rds> <genes.txt>
+# Genes of a pheatmap object, from top to bottom of the heatmap.
 
-args <- commandArgs(trailingOnly=TRUE)
-if (length(args) != 2) {
-    stop("Usage: Rscript extract_genes_from_heatmap_rds.R <input.rds> <output_genes.txt>")
-}
+args <- commandArgs(trailingOnly = TRUE)
+if (length(args) != 2) stop("Usage: extract_genes_from_heatmap_rds.R <heatmap.Rds> <genes.txt>")
 
-rds_file <- args[1]
-out_file <- args[2]
+p <- readRDS(args[1])
+if (!inherits(p, "pheatmap")) stop(args[1], " is not a pheatmap object")
 
-cat("Loading RDS file:", rds_file, "\n")
-p <- readRDS(rds_file)
-
-if (!is.null(p$tree_row)) {
-    genes <- p$tree_row$labels[p$tree_row$order]
-    cat("Found", length(genes), "clustered genes.\n")
+if (inherits(p$tree_row, "hclust")) {
+  genes <- p$tree_row$labels[p$tree_row$order]
 } else {
-    if (!is.null(p$tree_row$labels)) {
-        genes <- p$tree_row$labels
-        cat("Found", length(genes), "genes (not clustered).\n")
-    } else {
-        # Fallback if tree_row$labels isn't populated but rownames are in the data
-        if (!is.null(rownames(p$gtable$grobs[[1]]$label))) {
-           genes <- rownames(p$gtable$grobs[[1]]$label)
-        } else {
-            stop("Could not extract gene labels from the pheatmap object.")
-        }
-    }
+  # Without clusters the names are only in the drawing, if they are written there.
+  row_names <- which(p$gtable$layout$name == "row_names")
+  if (!length(row_names)) stop("The rows of ", args[1], " are not clustered and have no names")
+  genes <- p$gtable$grobs[[row_names]]$label
 }
 
-write.table(genes, out_file, row.names=FALSE, col.names=FALSE, quote=FALSE)
-cat("Gene list saved to:", out_file, "\n")
+writeLines(genes, args[2])
+cat(length(genes), "genes\n")

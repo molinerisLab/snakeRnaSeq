@@ -129,6 +129,7 @@ DGE:
 | :--- | :--- |
 | `snakemake all_kaPSI` | `transcripts_counts.tsv`, `transcripts_tpm.tsv`; the new transcripts are in `kallisto_output/new_transcripts.tsv` |
 | `snakemake DREAMSEQ` | `DREAMSEQ/dreamseq_results.tsv` |
+| `snakemake all_isoform_switching` | `isoform_switching.rnk`, `plots/all_MAD_diff.csv` (no p-values, does not use the groups) |
 | `snakemake all_salmon` | `salmon/<sample>/quant.sf` (annotated transcripts only) |
 | `snakemake all_stringtie` | `transcript_count_matrix.csv`, `gene_count_matrix.csv` |
 | `snakemake all_spladder` | `out_spladder/merge_graphs_<event>_C3.*` |

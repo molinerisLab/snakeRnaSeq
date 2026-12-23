@@ -141,7 +141,7 @@ p_all <- make_plot(df, hide_x = TRUE) +
     title    = "Kraken Classified Reads vs Total Unmapped Reads Across All Samples",
     subtitle = "Grey = total unmapped reads; blue = Kraken-classified reads ",
     x        = "Samples ranked by Kraken classified reads",
-    y        = "Read count",
+    y        = "log10(read count + 1)",
     fill     = NULL
   )
 

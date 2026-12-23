@@ -1,3 +1,585 @@
+#: @module: Metagenomics: looks for microorganisms among the reads that do not map on the host genome, with Kraken2
+#: and Bracken, or with Kaiju and MetaPhlAn, and checks the reads of a chosen taxon on its genome.
+
+import os
+
+MATES = ["R1", "R2"] if config["LAYOUT"] == "PAIRED" else ["R1"]
+USE_K2_DAEMON = config.get("USE_K2_DAEMON", False)
+
+
+def taxids_to_remove():
+    """Taxonomy IDs under CONTAMINANT_INFO, in the taxonomy of kraken_db_pass1."""
+    info = config.get("CONTAMINANT_INFO") or {}
+    taxids = [str(int(taxid)) for key in ("humanID", "contaminant") for taxid in info.get(key) or []]
+    if "0" in taxids:
+        logger.warning(
+            "[metagenome] CONTAMINANT_INFO has the taxid 0: the reads that the first Kraken2 run does not classify "
+            "are removed too, with the species that only kraken_db has."
+        )
+    return taxids
+
+
+def standard_database_reads(wildcards):
+    """Reads of the second Kraken2 run, if its database is not the one of the first run."""
+    if config["kraken_db"] == config["kraken_db_pass1"]:
+        raise WorkflowError("kraken_db and kraken_db_pass1 are the same database: there is nothing to compare.")
+    return [f"fastq/fastq_taxid_depleted/{wildcards.sample}_{mate}.fastq.gz" for mate in MATES]
+
+
+##############################################################################
+## 1. TARGETS
+##############################################################################
+
+#:
+#: @summary: Classify the unmapped reads with the first Kraken2 run
+#: @tags: unmapped reads, target
+#:
+rule all_kraken:
+    input:
+        #: Reads of each taxon, one report per sample; tab-separated, no header.
+        reports=expand("kreports/{sample}.k2report", sample=SAMPLES),
+        #: Taxon of each read, one file per sample; tab-separated, no header.
+        reads=expand("koutputs/{sample}.kraken2", sample=SAMPLES)
+
+#:
+#: @summary: Estimate the species of the first Kraken2 run, with the human reads
+#: @tags: unmapped reads, target
+#:
+rule all_bracken:
+    input:
+        #: Reports with the reads moved to species; tab-separated, no header.
+        reports=expand("breports/{sample}.breport", sample=SAMPLES),
+        #: Species with their reads and fractions; tab-separated, with header.
+        species=expand("boutputs/{sample}.braken", sample=SAMPLES)
+
+#:
+#: @summary: Remove the human and contaminant reads from the unmapped ones
+#: @tags: unmapped reads, target
+#:
+rule all_extract_h_reads:
+    input:
+        #: Unmapped reads without the human and contaminant ones; gzipped FASTQ.
+        reads=expand("fastq/fastq_taxid_depleted/{sample}_{mate}.fastq.gz", sample=SAMPLES, mate=MATES)
+
+#:
+#: @summary: Classify the unmapped reads that are not human with the second Kraken2 run
+#: @tags: unmapped reads, target
+#:
+rule all_filter_kraken:
+    input:
+        #: Reads of each taxon, one report per sample; tab-separated, no header.
+        reports=expand("kreports_filtered/{sample}.k2report", sample=SAMPLES),
+        #: Taxon of each read, one file per sample; tab-separated, no header.
+        reads=expand("koutput_filtered/{sample}.kraken2", sample=SAMPLES)
+
+#:
+#: @summary: Collect the reads that neither Kraken2 run classifies
+#: @tags: unmapped reads, target
+#: They are deleted at the end of the run if SAVE_UNCLASSIFIED is false.
+#:
+rule all_fastq_unclassified:
+    input:
+        #: Reads without a taxon in the second Kraken2 run; gzipped FASTQ.
+        reads=expand("fastq/unclassified/{sample}_unclassified_{mate}.fastq.gz", sample=SAMPLES, mate=MATES)
+
+#:
+#: @summary: Estimate the species of each sample from the second Kraken2 run
+#: @tags: unmapped reads, target
+#:
+rule all_filbracken:
+    input:
+        #: Reports with the reads moved to species; tab-separated, no header.
+        reports=expand("breports_filtered/{sample}.breport", sample=SAMPLES),
+        #: Species with their reads and fractions; tab-separated, with header.
+        species=expand("boutputs_filtered/{sample}.braken", sample=SAMPLES)
+
+#:
+#: @summary: Find the species that differ between the two groups set in feature_filter
+#: @tags: unmapped reads, target
+#:
+rule all_differential_abundance:
+    input:
+        #: Species from the lowest p-value; tab-separated, with header.
+        test="bracken_merged_abbundances.num.filtered.degw.txt",
+        #: Fractions of the same species in each sample; tab-separated, with header.
+        fractions="bracken_merged_abbundances.frac.filtered.txt"
+
+
+##############################################################################
+## 2. KRAKEN2 DAEMON
+##############################################################################
+
+# The daemon keeps the databases in memory between samples. It talks through fixed files in /tmp, so there can be only
+# one per computer, and it hangs if two jobs use it together: each Kraken2 job then takes all the cores.
+
+def kraken_threads(wildcards):
+    if USE_K2_DAEMON and workflow.resource_settings.cores:
+        return workflow.resource_settings.cores
+    return config["CORES"]["kraken2"]
+
+
+K2_MODE = ("--paired " if len(MATES) == 2 else "") + ("--use-daemon" if USE_K2_DAEMON else "")
+
+# Before each job: stop if the daemon belongs to another run, else mark it as ours
+K2_DAEMON_CHECK = r"""
+        pid=$(cat /tmp/classify.pid 2>/dev/null || true)
+        if [ ! -e .k2_daemon.running ] && [ -n "$pid" ] && ps -p "$pid" -o command= | grep -q classify; then
+            echo "A Kraken2 daemon that this run did not start is already running (process $pid). If no other run" \
+                "needs it, stop it with: k2 clean --stop-daemon" >&2
+            exit 1
+        fi
+        touch .k2_daemon.running
+        """ if USE_K2_DAEMON else ""
+
+K2_DAEMON_STOP = """
+        if [ -e .k2_daemon.running ]; then
+            k2 clean --stop-daemon || true
+            rm -f .k2_daemon.running
+        fi
+        """
+
+
+def stop_k2_daemon():
+    """Stop the daemon also when the run fails, or ends before the second Kraken2 run."""
+    if workflow.is_main_process and os.path.exists(".k2_daemon.running"):
+        shell(K2_DAEMON_STOP)
+
+
+onsuccess:
+    stop_k2_daemon()
+
+
+onerror:
+    stop_k2_daemon()
+
+
+#:
+#: @summary: Stop the Kraken2 daemon when all samples are classified, to free the memory
+#: @tags: unmapped reads
+#: Does nothing if USE_K2_DAEMON is false.
+#:
+rule k2_daemon_stop:
+    input:
+        #: Reports of the second Kraken2 run, of all samples; tab-separated, no header.
+        kreports=expand("kreports_filtered/{sample}.k2report", sample=SAMPLES)
+    output:
+        #: Empty file that marks the end of the classification.
+        done=temp(".k2_daemon_stopped.sentinel")
+    shell:
+        K2_DAEMON_STOP + """
+        touch {output.done}
+        """
+
+
+##############################################################################
+## 3. KRAKEN2 CLASSIFICATION
+##############################################################################
+
+#:
+#: @summary: Classify the unmapped reads of one sample, to find the human and contaminant ones
+#: @tags: unmapped reads
+#: Uses the database kraken_db_pass1, that must have the human genome. With the default confidence of 0.85 a read is
+#: human only if nearly all of it matches: the other human reads stay among the unclassified ones.
+#: Without the daemon each job loads its own copy of the database in memory.
+#:
+rule kraken_pass1:
+    input:
+        #: Reads that do not map on the host genome, one file or two; gzipped FASTQ.
+        reads=expand("fastq/unmapped/{{sample}}_unmapped_{mate}.fastq.gz", mate=MATES)
+    output:
+        #: Reads of each taxon, with the minimizers; tab-separated, no header.
+        #: Columns: percentage, reads of the taxon and of those below, reads of the taxon, minimizers, distinct
+        #: minimizers, rank, taxid, name
+        report="kreports/{sample}.k2report",
+        #: Taxon of each read or pair; tab-separated, no header.
+        #: Columns: C or U, read, taxid, length, taxid of each k-mer
+        out="koutputs/{sample}.kraken2"
+    params:
+        options=config.get("kraken_options_pass1", "--confidence 0.85 --minimum-base-quality 20"),
+        mode=K2_MODE
+    threads: kraken_threads
+    shell:
+        K2_DAEMON_CHECK + """
+        : > {output.out}
+        k2 classify --db {config[kraken_db_pass1]} {config[kraken_options]} {params.options} {params.mode} \
+            --threads {threads} \
+            --report-minimizer-data \
+            --report {output.report} \
+            --output {output.out} \
+            {input.reads}
+        """
+
+#:
+#: @summary: Remove the human and contaminant reads of one sample
+#: @tags: unmapped reads
+#: Removes the taxa in CONTAMINANT_INFO and all those below them. The reads that the first run does not classify are
+#: kept: they can be of species that only the second database has.
+#:
+rule remove_taxid_reads:
+    input:
+        #: Taxon of each read in the first Kraken2 run; tab-separated, no header.
+        kraken2_output="koutputs/{sample}.kraken2",
+        #: Reads of each taxon in the first Kraken2 run; tab-separated, no header.
+        kraken2_report="kreports/{sample}.k2report",
+        #: Reads that do not map on the host genome, one file or two; gzipped FASTQ.
+        reads=expand("fastq/unmapped/{{sample}}_unmapped_{mate}.fastq.gz", mate=MATES)
+    output:
+        #: The reads left, one file or two; gzipped FASTQ.
+        reads=expand("fastq/fastq_taxid_depleted/{{sample}}_{mate}.fastq.gz", mate=MATES)
+    params:
+        taxids=taxids_to_remove(),
+        reads_in=lambda wildcards, input: " ".join(f"-s{i} {f}" for i, f in enumerate(input.reads, 1)),
+        reads_out=lambda wildcards, output: " ".join(
+            f"{option} {f[:-3]}" for option, f in zip(("-o", "-o2"), output.reads)
+        ),
+        fastq=lambda wildcards, output: [f[:-3] for f in output.reads]
+    shell:
+        """
+        # KrakenTools stops if there is no read
+        if [ -z "{params.taxids}" ] || [ ! -s {input.kraken2_output} ]; then
+            for mate in {input.reads}; do
+                name=$(basename "$mate" | sed 's/_unmapped_\\(R[12].fastq.gz\\)$/_\\1/')
+                cp "$mate" "fastq/fastq_taxid_depleted/$name"
+            done
+            exit 0
+        fi
+
+        extract_kraken_reads.py \
+            -k {input.kraken2_output} \
+            -r {input.kraken2_report} \
+            -t {params.taxids} --include-children --exclude \
+            {params.reads_in} {params.reads_out} --fastq-output
+        gzip -f {params.fastq}
+        """
+
+#:
+#: @summary: Classify the reads left of one sample with the main database
+#: @tags: unmapped reads
+#: Uses the database kraken_db, GTDB by default, that has only bacteria and archaea. Its taxids are not those of NCBI.
+#: Without the daemon each job loads its own copy of the database in memory.
+#:
+rule kraken_pass2:
+    input:
+        #: Unmapped reads without the human and contaminant ones, one file or two; gzipped FASTQ.
+        reads=expand("fastq/fastq_taxid_depleted/{{sample}}_{mate}.fastq.gz", mate=MATES)
+    output:
+        #: Reads of each taxon, with the minimizers; tab-separated, no header.
+        #: Columns: percentage, reads of the taxon and of those below, reads of the taxon, minimizers, distinct
+        #: minimizers, rank, taxid, name
+        report="kreports_filtered/{sample}.k2report",
+        #: Taxon of each read or pair; tab-separated, no header.
+        #: Columns: C or U, read, taxid, length, taxid of each k-mer
+        out="koutput_filtered/{sample}.kraken2",
+        #: Reads without a taxon, one file or two, deleted at the end if SAVE_UNCLASSIFIED is false; gzipped FASTQ.
+        unclassified=[
+            path if config.get("SAVE_UNCLASSIFIED", False) else temp(path)
+            for path in expand("fastq/unclassified/{{sample}}_unclassified_{mate}.fastq.gz", mate=MATES)
+        ]
+    params:
+        mode=K2_MODE,
+        # with paired reads Kraken2 writes _1 and _2 in place of #
+        unclassified="fastq/unclassified/{sample}_unclassified" + ("#" if len(MATES) == 2 else "_1") + ".fastq"
+    threads: kraken_threads
+    shell:
+        K2_DAEMON_CHECK + """
+        raw=fastq/unclassified/{wildcards.sample}_unclassified
+        for path in {output.out} ${{raw}}_1.fastq ${{raw}}_2.fastq; do : > $path; done
+
+        k2 classify --db {config[kraken_db]} {config[kraken_options]} {params.mode} \
+            --threads {threads} \
+            --report-minimizer-data \
+            --unclassified-out {params.unclassified} \
+            --report {output.report} \
+            --output {output.out} \
+            {input.reads}
+
+        mate=1
+        for path in {output.unclassified}; do
+            gzip -c ${{raw}}_$mate.fastq > $path
+            mate=$((mate + 1))
+        done
+        rm ${{raw}}_1.fastq ${{raw}}_2.fastq
+        """
+
+#:
+#: @summary: Classify the reads of the second Kraken2 run also with the database of the first run
+#: @tags: unmapped reads
+#: Only for the comparison of the two databases: same reads and same options, so the differences come from the
+#: database. Does not use the Kraken2 daemon, and loads the database for each sample.
+#:
+rule kraken_standard:
+    input:
+        #: Unmapped reads without the human and contaminant ones, one file or two; gzipped FASTQ.
+        reads=standard_database_reads
+    output:
+        #: Reads of each taxon, with the minimizers; tab-separated, no header.
+        report="kreports_standard/{sample}.k2report"
+    params:
+        paired="--paired" if len(MATES) == 2 else ""
+    threads: config["CORES"]["kraken2"]
+    shell:
+        """
+        k2 classify --db {config[kraken_db_pass1]} {config[kraken_options]} {params.paired} \
+            --threads {threads} \
+            --report-minimizer-data \
+            --report {output.report} \
+            --output /dev/null \
+            {input.reads}
+        """
+
+
+##############################################################################
+## 4. BRACKEN, ABUNDANCE FILTERING AND STATISTICS
+##############################################################################
+
+# Bracken stops if no species has enough reads, as in a blank sample: its tables are then written without species, so
+# that the other samples go on.
+BRACKEN_COMMAND = """
+        if [ -s {input.report} ] && bracken -d {params.db} -i {input.report} \
+            -r {config[BRACKEN][braken_read_len]} -l {config[BRACKEN][braken_level]} \
+            -t {config[BRACKEN][braken_min_reads]} \
+            -o {output.out} -w {output.report} > {log} 2>&1; then
+            cat {log}
+        elif [ ! -s {input.report} ] || grep -q 'no reads found' {log}; then
+            echo "{wildcards.sample}: no species has {config[BRACKEN][braken_min_reads]} reads" | tee -a {log} >&2
+            echo name taxonomy_id taxonomy_lvl kraken_assigned_reads added_reads new_est_reads fraction_total_reads \
+                | tr ' ' '\\t' > {output.out}
+            awk -F '\\t' -v OFS='\\t' '{{print $1, $2, $3, $(NF-2), $(NF-1), $NF}}' {input.report} > {output.report}
+        else
+            cat {log} >&2
+            exit 1
+        fi
+        """
+
+#:
+#: @summary: Estimate the reads of each species of one sample from the first Kraken2 run
+#: @tags: unmapped reads
+#: Has also the human reads. Bracken moves to species the reads that Kraken2 could only give to a higher rank.
+#:
+rule braken:
+    input:
+        #: Reads of each taxon in the first Kraken2 run; tab-separated, no header.
+        report="kreports/{sample}.k2report"
+    output:
+        #: The report with the reads moved to species; tab-separated, no header.
+        report="breports/{sample}.breport",
+        #: Species with their reads and fractions; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, kraken_assigned_reads, added_reads, new_est_reads,
+        #: fraction_total_reads
+        out="boutputs/{sample}.braken"
+    params:
+        db=config["kraken_db_pass1"]
+    log:
+        "log/bracken/{sample}.log"
+    shell:
+        BRACKEN_COMMAND
+
+#:
+#: @summary: Join the species of the first Kraken2 run, for all samples
+#: @tags: unmapped reads
+#:
+rule bracken_merged:
+    input:
+        #: Species with their reads and fractions, one file per sample; tab-separated, with header.
+        outputs=expand("boutputs/{sample}.braken", sample=SAMPLES)
+    output:
+        #: One row per species, with the reads and the fraction in each sample; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and for each sample <sample>.braken_num and <sample>.braken_frac
+        table="bracken_not_filtered_merged_abbundances.txt"
+    log:
+        "log/Bracken_merged.log"
+    shell:
+        """
+        combine_bracken_outputs.py --files {input.outputs} -o {output.table} 2> {log}
+        """
+
+#:
+#: @summary: Estimate the reads of each species of one sample from the second Kraken2 run
+#: @tags: unmapped reads
+#: Bracken moves to species the reads that Kraken2 could only give to a higher rank, and leaves out the species with
+#: fewer reads than braken_min_reads. The database needs the file for the read length set in braken_read_len.
+#: A sample without species gets empty tables.
+#:
+rule filbraken:
+    input:
+        #: Reads of each taxon in the second Kraken2 run; tab-separated, no header.
+        report="kreports_filtered/{sample}.k2report",
+        #: Empty file that marks the end of the classification.
+        daemon_stopped=ancient(".k2_daemon_stopped.sentinel")
+    output:
+        #: The report with the reads moved to species; tab-separated, no header.
+        report="breports_filtered/{sample}.breport",
+        #: Species with their reads and fractions; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, kraken_assigned_reads, added_reads, new_est_reads,
+        #: fraction_total_reads
+        out="boutputs_filtered/{sample}.braken"
+    params:
+        db=config["kraken_db"]
+    log:
+        "log/bracken_filtered/{sample}.log"
+    shell:
+        BRACKEN_COMMAND
+
+#:
+#: @summary: Join the species of the second Kraken2 run, for all samples
+#: @tags: unmapped reads
+#:
+rule filbracken_merged:
+    input:
+        #: Species with their reads and fractions, one file per sample; tab-separated, with header.
+        outputs=expand("boutputs_filtered/{sample}.braken", sample=SAMPLES)
+    output:
+        #: One row per species, with the reads and the fraction in each sample; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and for each sample <sample>.braken_num and <sample>.braken_frac
+        table="bracken_merged_abbundances.txt"
+    log:
+        "log/bracken_merged.log"
+    shell:
+        """
+        combine_bracken_outputs.py --files {input.outputs} -o {output.table} 2> {log}
+        """
+
+#:
+#: @summary: Estimate the reads of each species with the database of the first Kraken2 run
+#: @tags: unmapped reads
+#: Bracken moves to species the reads that Kraken2 could only give to a higher rank.
+#:
+rule bracken_standard:
+    input:
+        #: Reads of each taxon, from the same reads as the second Kraken2 run; tab-separated, no header.
+        report="kreports_standard/{sample}.k2report"
+    output:
+        #: The report with the reads moved to species; tab-separated, no header.
+        report="breports_standard/{sample}.breport",
+        #: Species with their reads and fractions; tab-separated, with header.
+        out="boutputs_standard/{sample}.braken"
+    params:
+        db=config["kraken_db_pass1"]
+    log:
+        "log/bracken_standard/{sample}.log"
+    shell:
+        BRACKEN_COMMAND
+
+#:
+#: @summary: Join the species found with the database of the first Kraken2 run, for all samples
+#: @tags: unmapped reads
+#:
+rule bracken_standard_merged:
+    input:
+        #: Species with their reads and fractions, one file per sample; tab-separated, with header.
+        outputs=expand("boutputs_standard/{sample}.braken", sample=SAMPLES)
+    output:
+        #: One row per species, with the reads and the fraction in each sample; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and for each sample <sample>.braken_num and <sample>.braken_frac
+        table="bracken_merged_abbundances_standard.txt"
+    log:
+        "log/bracken_standard_merged.log"
+    shell:
+        """
+        combine_bracken_outputs.py --files {input.outputs} -o {output.table} 2> {log}
+        """
+
+#:
+#: @summary: Split the table of the species in reads and fractions
+#: @tags: unmapped reads
+#:
+rule split_merged:
+    input:
+        #: One row per species, with the reads and the fraction in each sample; tab-separated, with header.
+        table="bracken_merged_abbundances.txt"
+    output:
+        #: Reads of each species; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and one per sample
+        num="bracken_merged_abbundances.num.txt",
+        #: Fraction of the reads that Bracken gives to species in the sample; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and one per sample
+        frac="bracken_merged_abbundances.frac.txt"
+    shell:
+        """
+        grep_columns -k 1,2,3 '[.]braken_num$' < {input.table} | sed '1s/[.]braken_num//g' > {output.num}
+        grep_columns -k 1,2,3 '[.]braken_frac$' < {input.table} | sed '1s/[.]braken_frac//g' > {output.frac}
+        """
+
+#:
+#: @summary: Keep the species with enough reads in one of the two groups of samples
+#: @tags: unmapped reads
+#: A species is kept if it has at least min_exp reads, or CPM if use_raw_counts is false, in the share of samples set
+#: in min_samples_ratio, in at least one group.
+#:
+rule feature_filter:
+    input:
+        #: Reads of each species; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and one per sample
+        abundances="bracken_merged_abbundances.num.txt",
+        #: Samples in the first column and their groups; tab-separated, with header.
+        metadata="metadata.txt"
+    output:
+        #: The same table with the species kept; tab-separated, with header.
+        filtered="bracken_merged_abbundances.num.filtered.txt"
+    params:
+        condition=config["feature_filter"]["condition"],
+        g1=config["feature_filter"]["g1"],
+        g2=config["feature_filter"]["g2"],
+        raw="--use_raw_counts" if config["feature_filter"]["use_raw_counts"] else "",
+        min_exp=config["feature_filter"]["min_exp"],
+        min_samples_ratio=config["feature_filter"]["min_samples_ratio"]
+    shell:
+        """
+        Rscript --vanilla ../../local/src/feature_filter {input.abundances} {input.metadata} --id_columns 3 \
+            --condition {params.condition:q} --g1 {params.g1:q} --g2 {params.g2:q} {params.raw} \
+            --min_exp {params.min_exp} --min_samples_ratio {params.min_samples_ratio} > {output.filtered}
+        """
+
+#:
+#: @summary: Keep the same species also in the table of the fractions
+#: @tags: unmapped reads
+#: The fractions are those of the whole sample: they are not computed again on the species kept.
+#:
+rule filter_frac:
+    input:
+        #: Reads of the species kept; tab-separated, with header.
+        num_filter="bracken_merged_abbundances.num.filtered.txt",
+        #: Fractions of all the species; tab-separated, with header.
+        frac="bracken_merged_abbundances.frac.txt"
+    output:
+        #: Fractions of the species kept; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and one per sample
+        frac="bracken_merged_abbundances.frac.filtered.txt"
+    shell:
+        """
+        filter_1col 2 <(cut -f 2 {input.num_filter}) < {input.frac} > {output.frac}
+        """
+
+#:
+#: @summary: Compare the species of the two groups with the Wilcoxon rank-sum test
+#: @tags: unmapped reads
+#: Works on log2(CPM) after TMM and corrects the p-values with Benjamini-Hochberg. The groups are g1 and g2 of the
+#: column set in feature_filter. With few samples the test cannot give a low p-value: with 4 against 4 the lowest is
+#: 0.03.
+#:
+rule degw:
+    input:
+        #: Reads of the species kept; tab-separated, with header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, and one per sample
+        abundances="bracken_merged_abbundances.num.filtered.txt",
+        #: Samples in the first column and their groups; tab-separated, with header.
+        metadata="metadata.txt"
+    output:
+        #: Species from the lowest p-value, with the difference of the medians (g1 minus g2); tab-separated, with
+        #: header.
+        #: Columns: name, taxonomy_id, taxonomy_lvl, log_median_change, p_value, p_value_adjusted
+        test="bracken_merged_abbundances.num.filtered.degw.txt"
+    params:
+        condition=config["feature_filter"]["condition"],
+        g1=config["feature_filter"]["g1"],
+        g2=config["feature_filter"]["g2"]
+    shell:
+        """
+        Rscript --vanilla ../../local/src/DEGWilcox.R {input.abundances} {input.metadata} --id_columns 3 \
+            --condition {params.condition:q} --g1 {params.g1:q} --g2 {params.g2:q} > {output.test}
+        """
+
+
 ##########################################################################
 # Helper function to fetch assembly accessions for download based on TaxID
 ##########################################################################
@@ -18,421 +600,7 @@ def get_accession_for_download(wildcards):
     else:
         raise ValueError(f"CRITICAL FAULT: TaxID {taxid_str} is missing from GTDB_NCBI_bact_table.tsv")
 
-if config["LAYOUT"] == "PAIRED":
-    ruleorder: kraken_pe_pass1 > kraken_se_pass1
-    ruleorder: remove_taxid_reads_pe > remove_taxid_reads_se
-    ruleorder: kraken_pe_pass2 > kraken_se_pass2
-else:
-    ruleorder: kraken_se_pass1 > kraken_pe_pass1
-    ruleorder: remove_taxid_reads_se > remove_taxid_reads_pe
-    ruleorder: kraken_se_pass2 > kraken_pe_pass2
-
 ruleorder: minimap2_merge > minimap2_index
-
-_unclassified_se = (
-    "fastq/unclassified/{sample}_unclassified_R1.fastq.gz"
-    if config.get("SAVE_UNCLASSIFIED", False)
-    else temp("fastq/unclassified/{sample}_unclassified_R1.fastq.gz")
-)
-_unclassified_pe_r1 = (
-    "fastq/unclassified/{sample}_unclassified_R1.fastq.gz"
-    if config.get("SAVE_UNCLASSIFIED", False)
-    else temp("fastq/unclassified/{sample}_unclassified_R1.fastq.gz")
-)
-_unclassified_pe_r2 = (
-    "fastq/unclassified/{sample}_unclassified_R2.fastq.gz"
-    if config.get("SAVE_UNCLASSIFIED", False)
-    else temp("fastq/unclassified/{sample}_unclassified_R2.fastq.gz")
-)
-
-
-##############################################################################
-## 1. K2 DAEMON LIFECYCLE
-##############################################################################
-
-rule k2_daemon_start:
-    """Load the kraken2 database into RAM"""
-    output:
-        temp(".k2_daemon.sentinel")
-    params:
-        db=config["kraken_db_pass1"],
-        use_daemon=config.get("USE_K2_DAEMON", False),
-    shell:
-        """
-        if [ "{params.use_daemon}" = "True" ]; then
-            k2 clean --stop-daemon 2>/dev/null || true
-            echo "" | k2 classify --db {params.db} --use-daemon \
-                --output /dev/null --report /dev/null - 2>/dev/null || true
-        fi
-        touch {output}
-        """
-
-rule k2_daemon_stop:
-    """Stop the daemon after all pass2 classifications finish."""
-    input:
-        kreports=expand("kreports_filtered/{sample}.k2report", sample=SAMPLES),
-        sentinel=".k2_daemon.sentinel",
-    output:
-        temp(".k2_daemon_stopped.sentinel")
-    params:
-        use_daemon=config.get("USE_K2_DAEMON", False),
-    shell:
-        """
-        if [ "{params.use_daemon}" = "True" ]; then
-            k2 clean --stop-daemon || true
-        fi
-        touch {output}
-        """
-
-
-##############################################################################
-## 2. KRAKEN2 CLASSIFICATION  (pass1 -> host/contaminant depletion -> pass2)
-##############################################################################
-
-rule kraken_pe_pass1:
-    input:
-        R1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
-        R2="fastq/unmapped/{sample}_unmapped_R2.fastq.gz",
-        daemon=".k2_daemon.sentinel",
-    output:
-        report="kreports/{sample}.k2report",
-        out="koutputs/{sample}.kraken2",
-        unclassified1="unclassified/{sample}_unclassified_1.fq",
-        unclassified2="unclassified/{sample}_unclassified_2.fq",
-    threads: config["CORES"]["kraken2"]
-    params:
-        use_daemon=config.get("USE_K2_DAEMON", False),
-    shell:
-        """
-        k2 classify --db {config[kraken_db_pass1]} {config[kraken_options]}\
-            --threads {threads} \
-            --confidence 0.85 \
-            --minimum-base-quality 20 \
-            --report-minimizer-data \
-            $([ "{params.use_daemon}" = "True" ] && echo "--use-daemon" || echo "") \
-            --report {output.report} \
-            --output {output.out} \
-            --paired {input.R1} {input.R2} \
-            --unclassified-out unclassified/{wildcards.sample}_unclassified#.fq
-    """
-
-rule kraken_se_pass1:
-    input:
-        R1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
-        daemon=".k2_daemon.sentinel",
-    output:
-        report="kreports/{sample}.k2report",
-        out="koutputs/{sample}.kraken2",
-    threads: config["CORES"]["kraken2"]
-    params:
-        use_daemon=config.get("USE_K2_DAEMON", False),
-    shell:
-        """
-        k2 classify --db {config[kraken_db_pass1]} {config[kraken_options]} \
-            --threads {threads} \
-            --confidence 0.85 \
-            $([ "{params.use_daemon}" = "True" ] && echo "--use-daemon" || echo "") \
-            --minimum-hit-groups 5 \
-            --minimum-base-quality 20 \
-            --report-minimizer-data \
-            --report {output.report} \
-            --output {output.out} \
-            --unclassified-out unclassified/{wildcards.sample}_R1.fastq \
-            {input.R1}
-        """
-
-rule remove_taxid_reads_se:
-    input:
-        kraken2_output="koutputs/{sample}.kraken2",
-        kraken2_report="kreports/{sample}.k2report",
-        fastq_r1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
-    output:
-        fastq_r1_nonhost="fastq/fastq_taxid_depleted/{sample}_R1.fastq.gz",
-    params:
-        taxids=lambda wc: " ".join(
-            [
-                str(t)
-                for t in config.get("CONTAMINANT_INFO", {}).get("humanID", [])
-                + config.get("CONTAMINANT_INFO", {}).get("contaminant", [])
-            ]
-        ),
-        exclude_opt="--exclude",
-        children_opt="--include-children",
-    shell:
-        r"""
-        mkdir -p fastq/fastq_taxid_depleted
-        out="{output.fastq_r1_nonhost}"
-        tmp=$(printf '%s\n' "$out" | sed 's/\.gz$//')
-
-        extract_kraken_reads.py \
-            -k {input.kraken2_output} \
-            -s1 {input.fastq_r1} \
-            -t {params.taxids} \
-            -r {input.kraken2_report} \
-            {params.exclude_opt} \
-            {params.children_opt} \
-            -o "$tmp" \
-            --fastq-output
-
-        gzip -f "$tmp"
-        """
-
-rule remove_taxid_reads_pe:
-    input:
-        kraken2_output="koutputs/{sample}.kraken2",
-        kraken2_report="kreports/{sample}.k2report",
-        fastq_r1="fastq/unmapped/{sample}_unmapped_R1.fastq.gz",
-        fastq_r2="fastq/unmapped/{sample}_unmapped_R2.fastq.gz", 
-    output:
-        fastq_r1_nonhost="fastq/fastq_taxid_depleted/{sample}_R1.fastq.gz",
-        fastq_r2_nonhost="fastq/fastq_taxid_depleted/{sample}_R2.fastq.gz", 
-    params:
-        taxids=lambda wc: " ".join(
-            [
-                str(t)
-                for t in config.get("CONTAMINANT_INFO", {}).get("humanID", [])
-                + config.get("CONTAMINANT_INFO", {}).get("contaminant", [])
-            ]
-        ),
-        exclude_opt="--exclude",
-        children_opt="--include-children",
-    shell:
-        r"""
-        mkdir -p fastq/fastq_taxid_depleted
-        
-        # Strip the .gz extension to create temporary uncompressed targets
-        out1="{output.fastq_r1_nonhost}"
-        tmp1=$(printf '%s\n' "$out1" | sed 's/\.gz$//')
-        
-        out2="{output.fastq_r2_nonhost}"
-        tmp2=$(printf '%s\n' "$out2" | sed 's/\.gz$//')
-
-        # Execute extraction for both strands
-        extract_kraken_reads.py \
-            -k {input.kraken2_output} \
-            -s1 {input.fastq_r1} \
-            -s2 {input.fastq_r2} \
-            -t {params.taxids} \
-            -r {input.kraken2_report} \
-            {params.exclude_opt} \
-            {params.children_opt} \
-            -o "$tmp1" \
-            -o2 "$tmp2" \
-            --fastq-output
-
-        # Compress both files in parallel
-        gzip -f "$tmp1" "$tmp2"
-        """
-
-rule kraken_se_pass2:
-    input:
-        R1="fastq/fastq_taxid_depleted/{sample}_R1.fastq.gz",
-        daemon=".k2_daemon.sentinel",
-    output:
-        report="kreports_filtered/{sample}.k2report",
-        out="koutput_filtered/{sample}.kraken2",
-        unclassified=_unclassified_se,
-    params:
-        use_daemon=config.get("USE_K2_DAEMON", False),
-    threads: config["CORES"]["kraken2"]
-    shell:
-        """
-        mkdir -p fastq/unclassified
-        k2 classify --db {config[kraken_db]} {config[kraken_options]} \
-            --threads {threads} \
-            $([ "{params.use_daemon}" = "True" ] && echo "--use-daemon" || echo "") \
-            --report-minimizer-data \
-            --unclassified-out fastq/unclassified/{wildcards.sample}_unclassified_R1.fastq \
-            --report {output.report} \
-            --output {output.out} \
-            {input.R1}
-        gzip -f fastq/unclassified/{wildcards.sample}_unclassified_R1.fastq
-        """
-
-rule kraken_pe_pass2:
-    input:
-        R1="fastq/fastq_taxid_depleted/{sample}_R1.fastq.gz",
-        R2="fastq/fastq_taxid_depleted/{sample}_R2.fastq.gz",
-        daemon=".k2_daemon.sentinel",
-    output:
-        report="kreports_filtered/{sample}.k2report",
-        out="koutput_filtered/{sample}.kraken2",
-        unclassified_r1=_unclassified_pe_r1,
-        unclassified_r2=_unclassified_pe_r2,
-    params:
-        use_daemon=config.get("USE_K2_DAEMON", False),
-    threads: config["CORES"]["kraken2"]
-    shell:
-        """
-        mkdir -p fastq/unclassified
-        k2 classify --db {config[kraken_db]} {config[kraken_options]} \
-            --threads {threads} \
-            $([ "{params.use_daemon}" = "True" ] && echo "--use-daemon" || echo "") \
-            --report-minimizer-data \
-            --unclassified-out fastq/unclassified/{wildcards.sample}_unclassified#.fastq \
-            --report {output.report} \
-            --output {output.out} \
-            --paired {input.R1} {input.R2}
-        gzip -c fastq/unclassified/{wildcards.sample}_unclassified_1.fastq > {output.unclassified_r1} && rm fastq/unclassified/{wildcards.sample}_unclassified_1.fastq
-        gzip -c fastq/unclassified/{wildcards.sample}_unclassified_2.fastq > {output.unclassified_r2} && rm fastq/unclassified/{wildcards.sample}_unclassified_2.fastq
-        """
-
-"""
-.META: *.kreport
-    1   frag_perc   Percentage of fragments covered by the clade rooted at this taxon
-    2   frag_num    Number of fragments covered by the clade rooted at this taxon
-    3   frag_num_direct Number of fragments assigned directly to this taxon
-    4   level   A rank code, indicating (U)nclassified, (R)oot, (D)omain, (K)ingdom, (P)hylum, (C)lass, (O)rder, (F)amily, (G)enus, or (S)pecies. Taxa that are not at any of these 10 ranks have a rank code that is formed by using the rank code of the closest ancestor rank with a number indicating the distance from that rank. E.g., "G2" is a rank code indicating a taxon is between genus and species and the grandparent taxon is at the genus rank.
-    5   tax_id  NCBI taxonomic ID number
-    6   name    Indented scientific name
-
-https://github.com/DerrickWood/kraken2/wiki/Manual#classification
-"""
-
-
-##############################################################################
-## 3. BRACKEN + ABUNDANCE FILTERING & STATS
-##############################################################################
-
-rule braken:
-    input:
-        report="kreports/{sample}.k2report",
-    output:
-        report="breports/{sample}.breport",
-        out="boutputs/{sample}.braken",
-    params:
-        db=config["kraken_db_pass1"],
-        read_len=config["BRACKEN"]["braken_read_len"],
-        level=config["BRACKEN"]["braken_level"],
-        min_reads=config["BRACKEN"]["braken_min_reads"],
-    shell:
-        """
-        bracken -d {params.db} -i {input.report} \
-            -r {params.read_len} -l {params.level} -t {params.min_reads} \
-            -o {output.out} -w {output.report}
-        """
-
-rule bracken_merged:
-    input:
-        reports=expand("breports/{sample}.breport", sample=SAMPLES),
-        outputs=expand("boutputs/{sample}.braken", sample=SAMPLES),
-    output:
-        "bracken_not_filtered_merged_abbundances.txt",
-    log:
-        "log/Bracken_merged.log",
-    shell:
-        """
-        combine_bracken_outputs.py --files {input.outputs} -o {output} 2> {log} 
-        """
-
-rule filbraken:
-    input:
-        report="kreports_filtered/{sample}.k2report",
-        daemon_stopped=".k2_daemon_stopped.sentinel",  
-    output:
-        report="breports_filtered/{sample}.breport",
-        out="boutputs_filtered/{sample}.braken",
-    params:
-        db=config["kraken_db"],
-        read_len=config["BRACKEN"]["braken_read_len"],
-        level=config["BRACKEN"]["braken_level"],
-        min_reads=config["BRACKEN"]["braken_min_reads"],
-    shell:
-        """
-        mkdir -p breports_filtered boutputs_filtered
-        bracken -d {params.db} -i {input.report} \
-            -r {params.read_len} -l {params.level} -t {params.min_reads} \
-            -o {output.out} -w {output.report}
-        """
-
-rule filbracken_merged:
-    input:
-        reports=expand("breports_filtered/{sample}.breport", sample=SAMPLES),
-        outputs=expand("boutputs_filtered/{sample}.braken", sample=SAMPLES),
-    output:
-        "bracken_merged_abbundances.txt",
-    log:
-        "log/bracken_merged.log",
-    shell:
-        """
-        combine_bracken_outputs.py --files {input.outputs} -o {output} 2> {log} 
-        """
-
-rule split_merged:
-    input:
-        "bracken_merged_abbundances.txt",
-    output:
-        num="bracken_merged_abbundances.num.txt",
-        frac="bracken_merged_abbundances.frac.txt",
-    shell:
-        """
-        grep_columns -k 1,2,3 braken_num  < {input} | perl -pe '$.==1; s/.braken_num//g'  > {output.num};
-        grep_columns -k 1,2,3 braken_frac < {input} | perl -pe '$.==1; s/.braken_frac//g' > {output.frac}
-        """
-
-rule feature_filter:
-    input:
-        abundances="bracken_merged_abbundances.num.txt",
-        metadata="metadata.txt",
-    output:
-        filtered="bracken_merged_abbundances.num.filtered.txt",
-        tmp=temp("bracken_merged_abbundances.num.tmp"),
-    params:
-        condition=config["feature_filter"]["condition"],
-        g1=config["feature_filter"]["g1"],
-        g2=config["feature_filter"]["g2"],
-        use_raw_counts=config["feature_filter"]["use_raw_counts"],
-        min_exp=config["feature_filter"]["min_exp"],
-        min_samples_ratio=config["feature_filter"]["min_samples_ratio"],
-    shell:
-        """
-        perl -pe 's/\t/;/; s/\t/;/' {input.abundances} > {output.tmp}
-        echo -en "name\\ttaxonomy_id\\ttaxonomy_lv\\t" > {output.filtered}
-        feature_filter {output.tmp} {input.metadata} \
-            --condition={params.condition} --g1 {params.g1} --g2 {params.g2} \
-            $([ "{params.use_raw_counts}" = "True" ] && echo "--use_raw_counts" || echo "") \
-            --min_exp {params.min_exp} --min_samples_ratio {params.min_samples_ratio} \
-        | perl -pe 's/;/\t/; s/;/\t/' >> {output.filtered}
-        """
-
-rule filter_frac:
-    input:
-        num_filter="bracken_merged_abbundances.num.filtered.txt",
-        frac="bracken_merged_abbundances.frac.txt",
-    output:
-        "bracken_merged_abbundances.frac.filtered.txt",
-    shell:
-        "filter_1col 3 <(cut -f 3 {input.num_filter}) < {input.frac} > {output}"
-
-rule collapse_taxid:
-    input:
-        "bracken_merged_abbundances.num.filtered.txt",
-    output:
-        "bracken_merged_abbundances.num.filtered.taxid_collapsed.txt",
-    shell:
-        "perl -pe 's/\t/;/; s/\t/;/' {input} > {output}"
-
-rule degw:
-    input:
-        abundances="bracken_merged_abbundances.num.filtered.taxid_collapsed.txt",
-        metadata="metadata.txt",
-    output:
-        "bracken_merged_abbundances.num.filtered.taxid_collapsed.degw.txt",
-    params:
-        condition=config["feature_filter"]["condition"],
-        g1=config["feature_filter"]["g1"],
-        g2=config["feature_filter"]["g2"],
-        use_raw_counts=config["feature_filter"]["use_raw_counts"],
-        min_exp=config["feature_filter"]["min_exp"],
-        min_samples_ratio=config["feature_filter"]["min_samples_ratio"],
-    shell:
-        """
-        DEGWilcox.R {input.abundances} {input.metadata} \
-            --condition={params.condition} --g1 {params.g1} --g2 {params.g2} \
-            $([ "{params.use_raw_counts}" = "True" ] && echo "--use_raw_counts" || echo "") \
-            --min_exp {params.min_exp} --min_samples_ratio {params.min_samples_ratio} \
-        | bawk 'NR==1 {{$1="name\ttaxonomy_id\tlevel"; print}} NR>1{{gsub(/;/, "\t", $1); print}}' > {output}
-    """
 
 
 ##############################################################################

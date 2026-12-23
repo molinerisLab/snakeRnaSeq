@@ -28,22 +28,24 @@ def read_depth_csv(path: str, value_col: str):
             data[sample] = row[value_col]
     return rows, data
 
-def read_kreport_counts(kreport_dir: str):
+def read_kreport_counts(kreport_dir: str, human_taxids, contaminant_taxids):
+    """Reads of each k2report; those of the human and contaminant taxa include the taxa below them."""
     counts = {}
+    group_of = {taxid: "human" for taxid in human_taxids}
+    group_of.update({taxid: "contaminant" for taxid in contaminant_taxids})
     for path in glob.glob(os.path.join(kreport_dir, "*.k2report")):
         classified = 0
         unclassified = 0
-        human_9606 = 0
+        groups = {"human": 0, "contaminant": 0}
+        # Depth of the chosen taxon being read: the taxa below it are already in its count.
+        inside = None
 
         with open(path, "r", encoding="utf-8") as f:
             for line in f:
-                line = line.strip()
-                if not line:
+                if not line.strip():
                     continue
 
-                cols = line.split("\t")
-                if len(cols) < 6:
-                    cols = line.split()
+                cols = line.rstrip("\n").split("\t")
 
                 if len(cols) >= 8:
                     # unfiltered k2report with minimizer columns
@@ -64,31 +66,41 @@ def read_kreport_counts(kreport_dir: str):
                     classified = clade_reads
                 elif rank == "U" and taxid == "0":
                     unclassified = clade_reads
-                elif taxid == "9606":
-                    human_9606 = clade_reads
+
+                depth = len(cols[-1]) - len(cols[-1].lstrip(" "))
+                if inside is not None and depth > inside:
+                    continue
+                inside = None
+                if taxid in group_of:
+                    groups[group_of[taxid]] += clade_reads
+                    inside = depth
 
         sample = normalize_sample(path)
         counts[sample] = {
             "kraken_input_reads": classified + unclassified,
             "kraken_unclassified_reads": unclassified,
             "kraken_classified_reads": classified,
-            "kraken_human_9606_reads": human_9606,
+            "kraken_human_reads": groups["human"],
+            "kraken_contaminant_reads": groups["contaminant"],
         }
     return counts
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Merge sequencing_depth + unmapped_depth and append kraken_classified_reads from k2report."
+        description="Join the sequenced and the unmapped reads of each sample with the reads that Kraken2 "
+        "classified, and with those of the human and contaminant taxa, from the k2reports."
     )
     parser.add_argument("--sequencing-csv", required=True)
     parser.add_argument("--unmapped-csv", required=True)
     parser.add_argument("--kreport-dir", required=True)
+    parser.add_argument("--human-taxids", nargs="*", default=["9606"])
+    parser.add_argument("--contaminant-taxids", nargs="*", default=[])
     parser.add_argument("--output-csv", required=True)
     args = parser.parse_args()
 
     sequencing_rows, _ = read_depth_csv(args.sequencing_csv, "sequencing_depth")
     _, unmapped_map = read_depth_csv(args.unmapped_csv, "unmapped_depth")
-    kraken_map = read_kreport_counts(args.kreport_dir)
+    kraken_map = read_kreport_counts(args.kreport_dir, args.human_taxids, args.contaminant_taxids)
 
     fieldnames = [
         "name",
@@ -97,7 +109,8 @@ def main():
         "kraken_input_reads",
         "kraken_unclassified_reads",
         "kraken_classified_reads",
-        "kraken_human_9606_reads",
+        "kraken_human_reads",
+        "kraken_contaminant_reads",
     ]
     out_rows = []
 
@@ -114,7 +127,8 @@ def main():
                 "kraken_input_reads": "",
                 "kraken_unclassified_reads": "",
                 "kraken_classified_reads": "",
-                "kraken_human_9606_reads": "",
+                "kraken_human_reads": "",
+                "kraken_contaminant_reads": "",
             }
 
         if unmapped == "":
@@ -129,7 +143,8 @@ def main():
             "kraken_input_reads": kraken["kraken_input_reads"],
             "kraken_unclassified_reads": kraken["kraken_unclassified_reads"],
             "kraken_classified_reads": kraken["kraken_classified_reads"],
-            "kraken_human_9606_reads": kraken["kraken_human_9606_reads"],
+            "kraken_human_reads": kraken["kraken_human_reads"],
+            "kraken_contaminant_reads": kraken["kraken_contaminant_reads"],
         })
 
     with open(args.output_csv, "w", encoding="utf-8", newline="") as f:

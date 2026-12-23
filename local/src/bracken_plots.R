@@ -37,8 +37,14 @@ if (has_num_frac) {
   names(raw_df) <- gsub("\\.braken_num$", "", names(raw_df))
 }
 
+# Fraction of the reads assigned to species in each sample, so that samples with more reads do not count more
+sample_data_cols <- setdiff(names(raw_df), c("name", id_cols))
+total_reads <- colSums(raw_df[, sample_data_cols, drop = FALSE], na.rm = TRUE)
+frac_df <- raw_df
+frac_df[sample_data_cols] <- sweep(raw_df[sample_data_cols], 2, pmax(total_reads, 1), "/")
+
 # Pivot the wide matrix into a long format
-df <- raw_df %>%
+df <- frac_df %>%
   select(-all_of(id_cols)) %>%
   # Rename 'name' to 'species' to match our plotting variables
   rename(species = name) %>%
@@ -73,7 +79,7 @@ df_wide <- df %>%
 
 # Set row names to species and remove the species column
 rownames(df_wide) <- df_wide$species
-df_wide <- df_wide[, -1]
+df_wide <- df_wide[, -1, drop = FALSE]
 
 # Log-transform the data (log10(x + 1e-5)) to handle zeros and massive abundance skews
 log_matrix <- log10(as.matrix(df_wide) + 1e-5)
@@ -83,13 +89,19 @@ pheatmap(log_matrix,
          color = colorRampPalette(c("navy", "white", "firebrick3"))(50),
          show_colnames = FALSE, # Hide 270 sample names for clean UI
          fontsize_row = 10,
-         main = paste0("Log10 Abundance of Top ", top_n_species, " Species Across All Samples"),
+         cluster_rows = nrow(log_matrix) > 1,
+         cluster_cols = ncol(log_matrix) > 1,
+         main = paste0("Log10 Fraction of Top ", nrow(log_matrix), " Species Across All Samples"),
          filename = file.path(output_dir, paste0("heatmap_top", top_n_species, "_species.png")),
          width = 12, height = 8)
 
 
-sample_data_cols <- setdiff(names(raw_df), c("name", id_cols))
-total_reads <- colSums(raw_df[, sample_data_cols, drop = FALSE], na.rm = TRUE)
+# A species that is not in the table had too few reads in every sample
+if (!species_focus %in% raw_df$name) {
+  warning(species_focus, " is not in ", input_file, ": drawn with no reads in any sample. Check the spelling.")
+  raw_df[nrow(raw_df) + 1, "name"] <- species_focus
+  raw_df[nrow(raw_df), sample_data_cols] <- 0
+}
 
 species_df <- raw_df %>%
   filter(name == species_focus) %>%
@@ -101,7 +113,7 @@ species_df <- raw_df %>%
   ) %>%
   mutate(
     total_sample_reads = total_reads[sample],
-    fraction = raw_counts / total_sample_reads
+    fraction = raw_counts / pmax(total_sample_reads, 1)
   ) %>%
   mutate(sample = gsub("_001$", "", sample))
 
@@ -122,7 +134,7 @@ p_base <- ggplot(species_df, aes(x = raw_counts + 1, y = fraction)) +
     title = paste(species_focus, "Profiling Across Cohort"),
     subtitle = "Marginal histograms highlight cohort density at zero vs. extreme outliers",
     x = paste0("Total ", species_focus, " Reads (Log10 Scale)"),
-    y = "Relative Abundance within Unmapped Fraction"
+    y = "Fraction of the reads assigned to species"
   ) +
   theme_minimal(base_size = 14) +
   theme(

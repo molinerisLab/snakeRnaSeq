@@ -1,75 +1,33 @@
 #!/usr/bin/env Rscript
+# Usage: run_tximport_gene.R <transcript_to_gene.tsv> <counts.tsv> <tpm.tsv> <symbols.tsv> <sample,...> <abundance.h5,...>
+# Sums the kallisto estimates of the transcripts by gene, with tximport.
 
-library(rhdf5)
-library(tximport)
-library(data.table)
+suppressMessages({
+  library(rhdf5)
+  library(tximport)
+})
 
-cat("Finding kallisto files...\n")
-base_dir <- "kallisto_PsiCLASS_idx_combined"
-files <- list.files(base_dir, pattern="abundance.h5", full.names=TRUE, recursive=TRUE)
-
-names(files) <- basename(dirname(files))
-
-if (length(files) == 0) {
-  stop("No abundance.h5 files found in ", base_dir)
+args <- commandArgs(trailingOnly = TRUE)
+if (length(args) != 6) {
+  stop("Usage: run_tximport_gene.R <transcript_to_gene.tsv> <counts.tsv> <tpm.tsv> <symbols.tsv> <sample,...> <abundance.h5,...>")
 }
-cat(sprintf("Found %d abundance.h5 files.\n", length(files)))
+files <- strsplit(args[6], ",", fixed = TRUE)[[1]]
+names(files) <- strsplit(args[5], ",", fixed = TRUE)[[1]]
 
-cat("Extracting transcript IDs and building tx2gene mapping...\n")
+tx2gene <- read.delim(args[1], colClasses = "character", quote = "", comment.char = "")
 ids <- as.character(h5read(files[1], "aux/ids"))
+missing <- setdiff(ids, tx2gene$target_id)
+if (length(missing)) stop(length(missing), " transcripts of ", files[1], " are not in ", args[1], ", for example ", missing[1])
+tx2gene <- tx2gene[match(ids, tx2gene$target_id), ]
+cat(sprintf("%d transcripts of %d genes\n", nrow(tx2gene), length(unique(tx2gene$gene_id))))
 
-# Vectorized splitting using data.table
-split_dt <- as.data.table(tstrsplit(ids, "|", fixed=TRUE))
-
-col1 <- as.character(split_dt[[1]])
-col2 <- if (ncol(split_dt) >= 2) as.character(split_dt[[2]]) else rep(NA_character_, nrow(split_dt))
-col6 <- if (ncol(split_dt) >= 6) as.character(split_dt[[6]]) else rep(NA_character_, nrow(split_dt))
-
-gene_ids <- fifelse(!is.na(col2) & col2 != "-", col2, col1)
-symbol_ids <- fifelse(!is.na(col6) & col6 != "-", col6, gene_ids)
-
-rm(split_dt, col1, col2, col6)
-
-tx2gene <- data.frame(TXNAME = ids, GENEID = gene_ids)
-
-# Strict validation
-stopifnot(sum(is.na(tx2gene$GENEID)) == 0)
-stopifnot(sum(duplicated(tx2gene$TXNAME)) == 0)
-stopifnot(sum(tx2gene$GENEID == "-") == 0)
-stopifnot(sum(tx2gene$GENEID == "") == 0)
-cat(sprintf("tx2gene built: %d transcripts -> %d genes\n",
-            nrow(tx2gene), length(unique(tx2gene$GENEID))))
-
-cat("Running tximport at gene level...\n")
 # "no" = raw estimated counts; correct for DESeq2, wrong for edgeR/voom without length offsets
-txi <- tximport(files, type="kallisto", txOut=FALSE, tx2gene=tx2gene,
-                countsFromAbundance="no")  
+txi <- tximport(files, type = "kallisto", tx2gene = tx2gene[c("target_id", "gene_id")], countsFromAbundance = "no")
 
-cat("Writing outputs to tximport_genes_counts.tsv and tximport_genes_tpm.tsv...\n")
-out_counts <- data.table(Geneid = rownames(txi$counts))
-out_counts <- cbind(out_counts, txi$counts)
-fwrite(out_counts, "tximport_genes_counts.tsv", sep="\t")
+write_table <- function(x, path) write.table(x, path, sep = "\t", quote = FALSE, row.names = FALSE)
+write_table(data.frame(Geneid = rownames(txi$counts), txi$counts, check.names = FALSE), args[2])
+write_table(data.frame(Geneid = rownames(txi$abundance), txi$abundance, check.names = FALSE), args[3])
 
-out_tpm <- data.table(Geneid = rownames(txi$abundance))
-out_tpm <- cbind(out_tpm, txi$abundance)
-fwrite(out_tpm, "tximport_genes_tpm.tsv", sep="\t")
-
-# Free massive memory footprint
-rm(txi, out_counts, out_tpm)
-
-# STRICT 1-to-1 annotation map
-anno_dt <- data.table(Geneid = gene_ids, Symbol = symbol_ids)
-
-conflicts <- anno_dt[, .N, by = Geneid][N > 1]
-if (nrow(conflicts) > 0) {
-  message(nrow(conflicts), " Geneids had conflicting symbols \u2014 kept first match deterministically")
-}
-
-# Sort by Symbol to make deduplication stable and deterministic across runs
-setorder(anno_dt, Geneid, Symbol)
-gene_annotation_map <- anno_dt[, .(Symbol = Symbol[1]), by = Geneid]
-
-fwrite(gene_annotation_map, "gene_id_to_symbol.tsv", sep="\t")
-cat("Annotation map written to gene_id_to_symbol.tsv\n")
-
-cat("Done.\n")
+symbols <- unique(data.frame(Geneid = tx2gene$gene_id, Symbol = tx2gene$gene_name))
+symbols <- symbols[order(symbols$Geneid, symbols$Symbol), ]
+write_table(symbols[!duplicated(symbols$Geneid), ], args[4])

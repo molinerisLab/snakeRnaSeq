@@ -77,6 +77,7 @@ flowchart TD
 **4. Secondary Host Depletion (`KrakenTools`)**
 * **Flagging Residuals:** Despite the initial alignment step, some residual host reads can still escape detection. During the first Kraken2 classification against the NCBI PlusPF database, any sequence that is classified as _Homo sapiens_ (TaxID: 9606) is explicitly flagged.
 * **Extraction:** These residual host reads are computationally extracted and removed from the unmapped dataset.
+* **Other contaminants:** Add their NCBI taxonomy IDs to `contaminant`, under `CONTAMINANT_INFO` in the configuration. Do not add `0`: it removes all the reads that the first run does not classify, and with them the species that only GTDB has.
 
 **5. Second-Pass Classification (`Kraken2`)**
 * Kraken2 is executed a second time on this strictly depleted dataset. This rigorous two-pass approach ensures that the final microbial profile is not skewed by human sequences.
@@ -90,12 +91,27 @@ flowchart TD
 * **Matrix Generation:** Once the individual microbial profiles are refined, the pipeline aggregates the data across the entire cohort. It merges the sample-level abundances into a unified, cohort-wide matrix.
 * **Statistical Analysis:** To identify biologically meaningful differences, the pipeline applies stringent prevalence and expression filters to remove sparse taxa. Finally, it integrates experimental metadata and performs statistical testing (e.g., Wilcoxon rank-sum test) to pinpoint which microbial populations are significantly enriched or depleted between different biological conditions.
 
+| Command | Main results |
+| :--- | :--- |
+| `snakemake all_filbracken` | `kreports_filtered/`, `breports_filtered/`, `boutputs_filtered/` |
+| `snakemake all_differential_abundance` | `bracken_merged_abbundances.num.filtered.degw.txt`, `bracken_merged_abbundances.frac.filtered.txt` |
+
+The two groups and the filter are under `feature_filter` in the configuration.
+
 **8. Interactive Visualizations (`Krona` & `R/ggplot2`)**
 * *Krona* renders dynamic, multi-layered pie charts that allow researchers to visually explore the microbiome. 
 * Customized *R/ggplot2* scripts generate publication-ready graphics to summarize the cohort, including:
   * **Top 10 Taxa:** Summary barplots highlighting the most abundant microbes across all samples.
   * **Abundance Heatmaps:** Visualizations to identify microbial clustering patterns across the cohort.
-  * **Read Tracking:** Stacked barplots detailing the proportion of initial raw reads, unmapped reads, and successfully classified reads.
+  * **Read Tracking:** Stacked barplots detailing the proportion of the reads given to the aligner, unmapped reads, and successfully classified reads.
+  * **Database Comparison:** The species found in the same reads with GTDB (`kraken_db`) and with NCBI PlusPF (`kraken_db_pass1`).
+
+| Command | Main results |
+| :--- | :--- |
+| `snakemake all_metagenome_plots` | `krona_html/`, `plots/`, `results/common_taxa.csv` |
+| `snakemake all_database_comparison` | `plots/bracken_gtdb_vs_standard_*` (runs Kraken2 once more for each sample) |
+
+The number of species and the species with its own plot are under `METAGENOME_PLOTS` in the configuration.
 
 **9. Targeted Genomic Validation (Optional)**
 * **Read Extraction:** To confirm the biological presence of a specific microbe of interest (e.g., a suspected pathogen), the pipeline includes an orthogonal validation module. First, reads that were computationally assigned to the taxon of interest are explicitly extracted and converted back into FASTQ format using *KrakenTools*.
@@ -131,6 +147,8 @@ This pipeline relies on several memory-intensive steps, particularly during host
 ### 💾 Running Kraken2 with Limited RAM (Memory Mapping)
 
 By default, Kraken2 loads its entire database into RAM to maximize classification speed. This is why databases like GTDB require massive amounts of memory (~700 GB).
+
+With `USE_K2_DAEMON: true` the databases stay in memory between samples, and Kraken2 classifies one sample at a time with all the cores. There can be only one daemon per computer: a second run, also of another user, stops with an error. With `USE_K2_DAEMON: false` each sample loads its own copy of the database.
 
 If your system lacks sufficient RAM, you can execute Kraken2 with the `--memory-mapping` flag. This flag prevents the full database from being loaded into memory at once, mapping it directly from the storage disk instead.
 

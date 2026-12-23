@@ -205,16 +205,23 @@ HEATMAP:
 
 BIGWIG_BIN_SIZE: 50   # bases; the .<number>.bw tracks take it from the file name
 
+METAGENOME_PLOTS:
+  TOP_SPECIES: 10                     # species in the stacked bars
+  MIN_PREVALENCE: 0.9                 # share of the samples that must have a species, for the plot of common ones
+  HEATMAP_SPECIES: 30                 # species in the heatmap
+  SPECIES: "Staphylococcus aureus"    # species with its own plot, named as in the Bracken tables
+
 
 # ============================================================================
 # 10. METAGENOMICS (Kraken / Bracken)
 # ============================================================================
 # NOTE: DB paths for kraken/metaphlan/blast/kaiju are in section 1 at the top.
 
-USE_K2_DAEMON: true
-SAVE_UNCLASSIFIED: true
+USE_K2_DAEMON: true       # keep the databases in memory: samples one at a time, one run per computer
+SAVE_UNCLASSIFIED: true   # keep the reads without a taxon in the second run
 
-kraken_options: "--minimum-hit-groups 5"
+kraken_options: "--minimum-hit-groups 5"      # both runs
+kraken_options_pass1: "--confidence 0.85 --minimum-base-quality 20"   # first run only
 kraken_extract_taxid: "150191"
 
 BRACKEN:
@@ -233,9 +240,9 @@ feature_filter:
   condition: "disease"
   g1: "D"
   g2: "H"
-  use_raw_counts: true
+  use_raw_counts: true       # false = min_exp is in CPM
   min_exp: 100
-  min_samples_ratio: 0.5
+  min_samples_ratio: 0.5     # share of the samples of a group that must reach min_exp
 
 
 # ============================================================================
@@ -243,7 +250,7 @@ feature_filter:
 # ============================================================================
 
 CONTAMINANT_INFO:
-  contaminant: ["0000"]
+  contaminant: []            # NCBI taxonomy IDs, removed with the taxa below them; not 0: that is the unclassified reads
   humanID: ["9606"]
   split_by: ["sample_type"]
   split_by_value: [""]

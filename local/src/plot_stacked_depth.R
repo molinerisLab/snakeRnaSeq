@@ -160,14 +160,18 @@ df_stacked <- df_merged %>%
 # Keep the same sample ordering established in earlier plots
 df_stacked$name <- factor(df_stacked$name, levels = levels(df$name))
 
-# Create the percentage stacked bar plot (zoomed to 90-100%)
+# Start the axis just below the sample with the fewest mapped reads
+lowest_pct <- min(95, floor((min(df_merged$mapped_pct) - 1) / 5) * 5)
+lowest_pct <- max(0, lowest_pct)
+
+# Create the percentage stacked bar plot
 p_pct <- ggplot(df_stacked, aes(x = name, y = percentage, fill = read_status)) +
   geom_col(width = 0.9) +
   scale_y_continuous(labels = function(x) paste0(x, "%"), expand = c(0, 0)) +
-  coord_cartesian(ylim = c(80, 100)) + # Zoom in on the 90-100% range
+  coord_cartesian(ylim = c(lowest_pct, 100)) +
   labs(
-    title = "Mapped vs Unmapped Reads (Zoomed >90%)",
-    subtitle = "100% represents the initial sequencing depth",
+    title = "Mapped vs Unmapped Reads",
+    subtitle = paste0("100% = reads given to the aligner; the axis starts at ", lowest_pct, "%"),
     x = "Samples",
     y = "Percentage of reads (%)",
     fill = "Read Status"

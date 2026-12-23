@@ -189,48 +189,9 @@ rule all_samb_sort:
         expand("sambamba/{sample}.sorted.bam", sample=SAMPLES),
 
 
-rule all_kraken:
-    input:
-        expand("kreports/{S}.k2report", S=SAMPLES),
-        expand("koutputs/{S}.kraken2", S=SAMPLES),
-
-
-rule all_bracken:
-    input:
-        expand("breports/{S}.breport", S=SAMPLES),
-        expand("boutputs/{S}.braken", S=SAMPLES),
-
-
-rule all_fastq_unclassified:
-    input:
-        expand("fastq_unclassified/{sample}_R1.fastq.gz", sample=SAMPLES),
-        expand("fastq_unclassified/{sample}_R2.fastq.gz", sample=SAMPLES),
-
-
-rule all_filter_kraken:
-    input:
-        expand("koutput_filtered/{sample}.kraken2", sample=SAMPLES),
-        expand("kreports_filtered/{sample}.k2report", sample=SAMPLES),
-
-
-rule all_k2rfilter:
-    input:
-        expand("kreports_filtered/{sample}.k2report", sample=SAMPLES),
-
-
-rule all_filbracken:
-    input:
-        expand("breports_filtered/{sample}.breport", sample=SAMPLES),
-        expand("boutputs_filtered/{sample}.braken", sample=SAMPLES),
-
-
 rule all_extract_reads:
     input:
         expand("fastq_idmapped/{taxid}/{sample}_R1.fastq.gz", sample=SAMPLES, taxid=config.get("kraken_extract_taxid"))
-
-rule all_extract_h_reads:
-    input:
-        expand("fastq/fastq_h_depleted/{sample}_R1.fastq.gz", sample=SAMPLES)
 
 rule all_bam2fasta:
     input:

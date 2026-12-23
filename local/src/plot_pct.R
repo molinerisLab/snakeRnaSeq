@@ -15,16 +15,16 @@ df <- suppressMessages(readr::read_csv(input_file, show_col_types = FALSE)) %>%
     kraken_input_reads = as.numeric(kraken_input_reads),
     kraken_unclassified_reads = as.numeric(kraken_unclassified_reads),
     kraken_classified_reads = as.numeric(kraken_classified_reads),
-    kraken_human_9606_reads = as.numeric(kraken_human_9606_reads),
+    kraken_human_reads = as.numeric(kraken_human_reads),
 
     # Safety clamps
-    kraken_human_9606_reads = pmin(kraken_human_9606_reads, kraken_classified_reads),
-    kraken_classified_nonhuman_reads = pmax(kraken_classified_reads - kraken_human_9606_reads, 0),
+    kraken_human_reads = pmin(kraken_human_reads, kraken_classified_reads),
+    kraken_classified_nonhuman_reads = pmax(kraken_classified_reads - kraken_human_reads, 0),
 
     denom = pmax(kraken_input_reads, 1),
 
     # The three percentages you requested
-    pct_human_of_input = 100 * kraken_human_9606_reads / denom,
+    pct_human_of_input = 100 * kraken_human_reads / denom,
     pct_classified_of_input = 100 * kraken_classified_reads / denom,
     pct_unclassified_of_input = 100 * kraken_unclassified_reads / denom,
 
@@ -54,7 +54,7 @@ plot_df <- df %>%
       labels = c(
         "Kraken unclassified",
         "Kraken classified non-human",
-        "Kraken 9606 Homo sapiens"
+        "Kraken human"
       )
     )
   )
@@ -69,7 +69,7 @@ p <- ggplot(plot_df, aes(x = name, y = percent, fill = segment)) +
 ) +
   labs(
     title = "Read composition per sample",
-    subtitle = "100% stacked unmapped reads; Kraken input is split into unclassified, classified non-human, and classified 9606",
+    subtitle = "100% stacked unmapped reads; Kraken input is split into unclassified, classified non-human, and human",
     x = "Sample",
     y = "Percent of reads",
     fill = NULL

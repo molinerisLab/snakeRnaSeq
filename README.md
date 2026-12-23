@@ -102,6 +102,21 @@ In addition to standard RNA-seq analysis, this workflow includes a metagenomics 
 
 ---
 
+## 📖 Rule manual
+Each rule, with its inputs and outputs, is described in the `#:` comments of the files in `local/rules`. The manual is generated from these comments: never edit its pages by hand.
+
+[👉 View the manual of the rules](docs/reference/index.md)
+
+After changing a rule or its comments, update the manual from a separate environment with [Snakemolt](https://github.com/molinerisLab/snakemolt), which needs a newer Snakemake than the pipeline:
+
+```bash
+python local/src/make_docs.py
+```
+
+With `--check` it only tells you whether the manual is out of date.
+
+---
+
 <details>
 <summary><b>📦 Legacy: Running with Singularity</b></summary>
 <br>

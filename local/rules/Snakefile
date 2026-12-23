@@ -14,6 +14,10 @@
 # /________________________/ \__/ \__/ \__/ \_  o\___________________________________
 #                                             \__/--<
 
+#: @module: Main file of the pipeline, linked in each dataset folder. Reads config.yaml, includes the files with
+#: the rules, chooses between the paired-end and single-end rules, and holds the general targets; those of one
+#: analysis only are in its own file. "snakemake <target>" makes all the files of a target.
+
 ###########
 # Import  #
 ###########
@@ -86,135 +90,242 @@ ruleorder: featurecounts > split_bam_ribo
 ##############
 
 
+#:
+#: @summary: Run the standard analysis: normalised gene expression and the quality reports
+#: @tags: expression, qc, target
+#: What "snakemake" makes when no target is given.
+#:
 rule all:
     input:
-        "GEP.count.exp_filter.ltmm.gz.xlsx",
-        "multiqc_report.html",
-        "multiqc_report.rseqc.html",
-        "usable_reads.txt.xlsx",
+        #: Expression of the genes that pass the filters, log2 CPM after TMM; Excel.
+        expression="GEP.count.exp_filter.ltmm.gz.xlsx",
+        #: Quality of the raw reads and results of trimming; MultiQC report.
+        reads_report="multiqc_report.html",
+        #: Quality of the alignments, from RSeQC; MultiQC report.
+        rseqc_report="multiqc_report.rseqc.html",
+        #: Reads lost at each step and reads counted, one row per sample; Excel.
+        usable_reads="usable_reads.txt.xlsx",
 
-
+#:
+#: @summary: Study the isoforms with PsiCLASS and kallisto, StringTie, and SplAdder
+#: @tags: isoforms, target
+#: Each tool runs on its own, from the same reads. SplAdder, and PsiCLASS if STRANDED is 0, need the strand of the
+#: introns in the BAM: STAR: OUT_SAM_STRAND_FIELD "intronMotif".
+#:
 rule all_isoform:
     input:
-        # Kallisto Outputs
-        "transcripts_tpm.tsv",  # The merged output
-        # StringTie Outputs
-        "stringtie/merged.gtf",  # The merged assembly
-        expand("stringtie/{sample}/abund_merged.tab", sample=SAMPLES),
-        "gene_count_matrix.csv",
-        # Spladder Outputs
-        "out_spladder/spladder/genes_graph_conf3.merge_graphs.count.hdf5",
+        #: Expression of the annotated transcripts and of the new ones found by PsiCLASS, counted by kallisto; TPM.
+        transcripts="transcripts_tpm.tsv",
+        #: Annotated transcripts and new ones found by StringTie in all samples; GTF.
+        annotation="stringtie/merged.gtf",
+        #: Expression of the genes in each sample, from StringTie.
+        abundances=expand("stringtie/{sample}/abund_merged.tab", sample=SAMPLES),
+        #: Counts of the genes in all samples, from StringTie.
+        gene_counts="gene_count_matrix.csv",
+        #: Reads on the exons and introns of the splicing graphs, from SplAdder.
+        splicing="out_spladder/spladder/genes_graph_conf3.merge_graphs.count.hdf5",
 
-
+#:
+#: @summary: Measure the splicing variations of each sample with MAJIQ
+#: @tags: isoforms, target
+#: Needs MAJIQ v3 and its licence.
+#:
 rule all_majiq:
     input:
-        expand("Majiq/Results/tsv/{sample}_cohort.tsv", sample=SAMPLES),
+        #: Inclusion (PSI) of each junction or intron, one table per sample.
+        psi=expand("Majiq/Results/tsv/{sample}_cohort.tsv", sample=SAMPLES),
 
-
+#:
+#: @summary: Make the three MultiQC reports
+#: @tags: qc, report, target
+#:
 rule all_multiqc:
     input:
-        "multiqc_report.html",
-        "multiqc_report.rseqc.html",
-        "multiqc_report.alignment.html",
+        #: Quality of the raw reads and results of trimming.
+        reads_report="multiqc_report.html",
+        #: Quality of the alignments, from RSeQC.
+        rseqc_report="multiqc_report.rseqc.html",
+        #: Alignment statistics, from samtools and STAR.
+        alignment_report="multiqc_report.alignment.html",
 
-
+#:
+#: @summary: Trim the reads of all samples
+#: @tags: trimming, target
+#:
 rule all_fastq_trimmed:
     input:
-        expand("fastq/fastq_trimmed/{sample}_R1.fastq.gz", sample=SAMPLES),
+        #: Trimmed reads 1; for paired-end samples, reads 2 are made with them.
+        reads=expand("fastq/fastq_trimmed/{sample}_R1.fastq.gz", sample=SAMPLES),
 
-
+#:
+#: @summary: Collect the strand of the reads of all samples in one table, to choose STRANDED
+#: @tags: qc, target
+#: The rule infer_experiment tells how to read the fractions.
+#:
 rule ALL_infer_experiment:
     input:
-        expand("rseqc/{samples}.infer_experiment.txt", samples=SAMPLES),
+        #: Strand of the reads of each sample, from RSeQC.
+        strand=expand("rseqc/{samples}.infer_experiment.txt", samples=SAMPLES),
     output:
-        "ALL_infer_experiment",
+        #: Fraction of reads that fit each strand orientation, or none; one row per sample, tab-separated, with header.
+        table="ALL_infer_experiment",
     shell:
         r"""  
         matrix_reduce 'rseqc/*.infer_experiment.txt' -l '{input}' | grep . | perl -lne 'if(m/^>/){{print; next}} print "$1\t$2" if m/("[^:]+|failed to determine):\s+(.*)/' | fasta2tab | tab2matrix -r sample > {output}
     """
 
-
+#:
+#: @summary: Align the samples with STAR in a single pass
+#: @tags: alignment, target
+#: STAR, under SAMPLE_SUBSETS in the config, can limit it to some samples.
+#:
 rule ALL_star:
     input:
-        expand("Results/star/{sample}/Aligned.sortedByCoord.out.bam", sample=STAR_SAMPLES)
-        
+        #: Alignments of each sample, sorted by coordinate; BAM.
+        bam=expand("Results/star/{sample}/Aligned.sortedByCoord.out.bam", sample=STAR_SAMPLES)
 
-
-
+#:
+#: @summary: Align all samples with STAR in two passes, sharing the new junctions between samples
+#: @tags: alignment, target
+#: The first pass finds the splice junctions of each sample; the second uses those of all samples.
+#:
 rule all_star_sp:
     input:
-        expand(
-            "Results/pass2/{sample}/{suffix}",
-            genome=[config["GENCODE"]["VERSION"]],
-            sample=SAMPLES,
-            suffix=["Aligned.sortedByCoord.out.bam", "ReadsPerGene.out.tab"],
-        ),
+        #: Alignments of the second pass, sorted by coordinate; BAM.
+        bam=expand("Results/pass2/{sample}/Aligned.sortedByCoord.out.bam", sample=SAMPLES),
+        #: Reads per gene counted by STAR.
+        gene_counts=expand("Results/pass2/{sample}/ReadsPerGene.out.tab", sample=SAMPLES),
 
-
+#:
+#: @summary: Align the reads of the chosen microorganism to its genome, all samples in one file
+#: @tags: unmapped reads, alignment, target
+#: kraken_extract_taxid, in the config, is the taxid of the microorganism.
+#:
 rule all_metagenome:
     input:
-        expand("alignments_merged/{taxid}/merged_all_samples.bam.bai", taxid=config["kraken_extract_taxid"])
+        #: Index of the BAM file with the alignments of all samples; the BAM file is made with it.
+        bai=expand("alignments_merged/{taxid}/merged_all_samples.bam.bai", taxid=config["kraken_extract_taxid"])
 
-
+#:
+#: @summary: Find the new splice junctions of all samples, without the second STAR pass
+#: @tags: alignment, target
+#:
 rule all_merge_filter_sj:
     input:
-        expand("Results/pass1/merged_filtered_SJ.out.tab"),
+        #: New junctions of all samples that pass the filters.
+        junctions="Results/pass1/merged_filtered_SJ.out.tab",
 
-
+#:
+#: @summary: Align all samples with STAR in two passes, each sample on its own
+#: @tags: alignment, target
+#: Samples do not share their new junctions: all_star_sp does that.
+#:
 rule all_star_twopass_basic:
     input:
-        expand("star_2pass/{sample}/Aligned.sortedByCoord.out.bam", sample=SAMPLES),
+        #: Alignments of each sample, sorted by coordinate; BAM.
+        bam=expand("star_2pass/{sample}/Aligned.sortedByCoord.out.bam", sample=SAMPLES),
 
-
+#:
+#: @summary: Count the annotated transcripts of all samples with kallisto
+#: @tags: isoforms, counting, target
+#:
 rule all_kallisto:
     input:
-        expand("kallisto/{sample}/abundance.tsv", sample=SAMPLES),
+        #: Counts and TPM of the transcripts, one table per sample.
+        abundances=expand("kallisto/{sample}/abundance.tsv", sample=SAMPLES),
 
-
+#:
+#: @summary: Find the alternative splicing events of all samples with SplAdder
+#: @tags: isoforms, target
+#: Needs the strand of the introns in the BAM: STAR: OUT_SAM_STRAND_FIELD "intronMotif".
+#:
 rule all_spladder:
     input:
-        "out_spladder/spladder/genes_graph_conf3.merge_graphs.pickle",
-        "out_spladder/spladder/genes_graph_conf3.merge_graphs.count.hdf5",
+        #: Splicing graphs of all samples together; Python pickle.
+        graph="out_spladder/spladder/genes_graph_conf3.merge_graphs.pickle",
+        #: Reads of each sample on the exons and introns of the graphs; HDF5.
+        counts="out_spladder/spladder/genes_graph_conf3.merge_graphs.count.hdf5",
 
-
+#:
+#: @summary: Assemble the transcripts of all samples with StringTie and count them
+#: @tags: isoforms, counting, target
+#:
 rule all_stringtie:
     input:
-        expand("stringtie/{sample}/abund_merged.tab", sample=SAMPLES),
-        "transcript_count_matrix.csv",
-        "gene_count_matrix.csv",
+        #: Expression of the genes in each sample.
+        abundances=expand("stringtie/{sample}/abund_merged.tab", sample=SAMPLES),
+        #: Counts of the transcripts in all samples; comma-separated.
+        transcript_counts="transcript_count_matrix.csv",
+        #: Counts of the genes in all samples; comma-separated.
+        gene_counts="gene_count_matrix.csv",
 
-
+#:
+#: @summary: Sort the alignments of all samples with sambamba
+#: @tags: alignment, target
+#:
 rule all_samb_sort:
     input:
-        expand("sambamba/{sample}.sorted.bam", sample=SAMPLES),
+        #: Alignments of each sample, sorted by coordinate; BAM.
+        bam=expand("sambamba/{sample}.sorted.bam", sample=SAMPLES),
 
-
+#:
+#: @summary: Extract the reads of the chosen microorganism from all samples
+#: @tags: unmapped reads, target
+#: kraken_extract_taxid, in the config, is the taxid of the microorganism.
+#:
 rule all_extract_reads:
     input:
-        expand("fastq_idmapped/{taxid}/{sample}_R1.fastq.gz", sample=SAMPLES, taxid=config.get("kraken_extract_taxid"))
+        #: Reads 1 that Kraken2 gave to the taxid; for paired-end samples, reads 2 are made with them. Gzipped FASTQ.
+        reads=expand("fastq_idmapped/{taxid}/{sample}_R1.fastq.gz", sample=SAMPLES, taxid=config.get("kraken_extract_taxid"))
 
+#:
+#: @summary: Write the reads of all samples that align to the S. aureus genome as FASTA
+#: @tags: unmapped reads, conversion, target
+#:
 rule all_bam2fasta:
     input:
-        expand("bowtie2/fasta/{sample}.fa", sample=SAMPLES)
+        #: Reads aligned by Bowtie 2, one file per sample; FASTA.
+        reads=expand("bowtie2/fasta/{sample}.fa", sample=SAMPLES)
 
+#:
+#: @summary: Search the extracted reads of all samples in a BLAST database
+#: @tags: unmapped reads, target
+#: blast_db, in the config, is the database.
+#:
 rule all_blast:
     input:
-        expand("blastn_T2T/{sample}.blastn.out", sample=SAMPLES)
+        #: Sequences of the database similar to each read; tab-separated, no header.
+        hits=expand("blastn_T2T/{sample}.blastn.out", sample=SAMPLES)
 
-
+#:
+#: @summary: Find the microorganisms of each sample with MetaPhlAn
+#: @tags: unmapped reads, target
+#: Uses reads 1 only.
+#:
 rule all_metaphlan4:
     input:
-        expand("metaphlan4/{sample}.profile.txt", sample=SAMPLES)
+        #: Relative abundance of each taxon, one table per sample.
+        profiles=expand("metaphlan4/{sample}.profile.txt", sample=SAMPLES)
 
+#:
+#: @summary: Classify the unmapped reads of all samples with Kaiju
+#: @tags: unmapped reads, target
+#: Kaiju compares the translated reads with proteins. Uses reads 1 only.
+#:
 rule all_kaiju:
     input:
-        expand("kaiju/{sample}.kaiju.out", sample=SAMPLES)
+        #: Taxid given to each read, one file per sample; tab-separated, no header.
+        reads=expand("kaiju/{sample}.kaiju.out", sample=SAMPLES)
 
+#:
+#: @summary: Count the reads that Kaiju gave to each species, in all samples
+#: @tags: unmapped reads, report, target
+#:
 rule all_kaiju_report:
     input:
-        expand("kaiju/report/{sample}.kaiju.tsv", sample=SAMPLES)
+        #: Reads and percentage of each species, one table per sample; tab-separated, with header.
+        reports=expand("kaiju/report/{sample}.kaiju.tsv", sample=SAMPLES)
 
-        
 
 """
 .META: *.toptable_clean.ALL_contrast.*mark_seqc.*gz

@@ -125,6 +125,16 @@ While the core pipeline relies on k-mer based classification with *Kraken2*, it 
 
 * **`MetaPhlAn4`**: Employs a curated database of unique clade-specific marker genes, providing highly precise species-level identification for bacteria and archaea.
 * **`Kaiju`**: Translates unmapped sequencing reads into amino acids and classifies them at the protein level. This approach is highly effective for identifying divergent or novel organisms that may evade standard nucleotide-based detection.
+* **`PathSeq` (GATK)**: Removes low-quality, duplicated and host reads, then aligns the others on microbial genomes and gives a score to each taxon.
+
+PathSeq needs its own reference, built once for all the datasets from the current RefSeq genomes. It needs about 200 GB of RAM.
+
+| Command | Main results |
+| :--- | :--- |
+| `snakemake all_pathseq_reference` | the reference, in `ref_dir` under `PATHSEQ` in the configuration |
+| `snakemake all_pathseq` | `pathseq/<sample>/<sample>.pathseq.scores.txt`, `pathseq/pathseq_score_normalized.tsv`, `pathseq/pathseq_reads.tsv` |
+
+Reads shorter than `min_clipped_read_length` (60) are lost: lower it for runs with short reads.
 
 
 
